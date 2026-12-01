@@ -71,3 +71,11 @@ logs/
 *.log
 backend/notimulti.db-shm
 backend/notimulti.db-wal
+
+# Orchestrator metadata (never commit)
+project.md
+
+# Agent scratch/logs
+*-claude.log
+.superpowers/
+__pycache__/
