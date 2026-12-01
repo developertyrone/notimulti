@@ -50,18 +50,18 @@
 - project.md is local orchestrator metadata — gitignored, never commit it.
 - Never commit raw tokens anywhere. Secrets live outside the repo.
 - UI stays read-only for configuration (spec 001 decision) unless a newer spec changes it.
-- Tickets: local markdown in .scratch/<feature>/ (committed + pushed); planning specs land in docs/tickets/. See docs/agents/issue-tracker.md.
+- Tickets: GitHub Issues on the repo (gh CLI) — `/to-tickets` publishes them, with sub-issues and native blocking edges. Planning specs land in docs/tickets/. See docs/agents/issue-tracker.md. Never file issues into mattpocock/skills.
 - Do not git push from a delegated run unless the brief explicitly says so; the orchestrator handles pushes.
 
 ## Agent skills
 
 ### Issue tracker
 
-Issues live as local markdown under `.scratch/<feature-slug>/` (committed + pushed); planning feature specs are written to `docs/tickets/`. See `docs/agents/issue-tracker.md`.
+GitHub Issues on `developertyrone/notimulti`, driven by the `gh` CLI. Planning-stage feature briefs live as files in `docs/tickets/`; `/to-tickets` publishes implementation tickets as GitHub issues (sub-issues + native blocking edges). See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
-Default five-label vocabulary (needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix), recorded as `Status:` lines in local issue files. See `docs/agents/triage-labels.md`.
+GitHub labels `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix` (applied with `gh issue edit <n> --add-label`). See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 

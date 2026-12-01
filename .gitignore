@@ -79,3 +79,6 @@ project.md
 *-claude.log
 .superpowers/
 __pycache__/
+
+# agent scratch (tracker is GitHub Issues)
+.scratch/
