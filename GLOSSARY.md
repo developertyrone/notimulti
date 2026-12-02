@@ -1,0 +1,59 @@
+# Glossary
+
+The vocabulary this project uses. Terms are defined here once, so specs, tickets and code can refer to them without re-explaining. Implementation details do not belong in this file.
+
+## Core
+
+**Notification**
+A single message submitted to the server for delivery to one provider instance. Carries a target provider, a body, and a subject/metadata depending on the channel. Recorded in the notification history with a lifecycle status.
+
+**Notification history**
+The durable record of notifications the server has attempted, including their outcome. Readable through the API and the UI. Contains message contents, so it is sensitive.
+
+**Notification status**
+The lifecycle position of a notification: `pending` (accepted, not yet delivered), `retrying` (delivery failed, another attempt is under way), `sent` (delivered), `failed` (delivery abandoned).
+
+## Providers
+
+**Provider**
+A configured external delivery channel — currently Telegram or Email. A provider has an identity, a type, and type-specific settings. Multiple provider instances of the same type may coexist (e.g. two Telegram bots for different chats).
+
+**Provider instance**
+One configured provider: an entry in the configuration directory with its own id. The unit that notifications target and that the UI lists.
+
+**Provider configuration**
+The JSON file that defines a provider instance. Lives in the configuration directory. Changes are picked up while the server runs, without a restart.
+
+**Provider registry**
+The in-memory set of provider instances the server currently knows about. Reflects the configuration directory at the last successful load.
+
+**Provider status**
+The health of a provider instance: configured/working, error (initialisation failed), or disabled.
+
+## Access control
+
+**API key**
+A shared secret string that authorises a caller to use the HTTP API. Holding a valid key is sufficient; there are no users, identities, or login sessions. In this version every valid key grants the same authority.
+
+**Key file**
+The JSON file in the configuration directory that lists valid API keys. Adding, removing or disabling a key takes effect without a restart.
+
+**Gated endpoint**
+An HTTP endpoint that requires a valid API key. All API endpoints are gated except the anonymous ones.
+
+**Anonymous endpoint**
+An endpoint reachable without an API key. Limited to operational probes and documentation: health, readiness, API docs, and the OpenAPI contract.
+
+**Auth-disabled mode**
+An explicit operator opt-out (`AUTH_DISABLED`) for local development, in which requests are accepted without a key. The server's default posture is the opposite: no valid keys configured means no requests are served.
+
+**Client**
+An application or person calling the API. Identified only by the key it presents; the server does not model clients as first-class entities.
+
+## Configuration
+
+**Configuration directory**
+The filesystem location the server reads provider configurations (and the key file) from. Watched for changes; the running server re-reads it when files change.
+
+**Environment configuration**
+Server-level settings supplied as environment variables (port, database path, configuration directory, log level, auth-disabled mode). Distinct from provider configuration, which is per-provider file content.
