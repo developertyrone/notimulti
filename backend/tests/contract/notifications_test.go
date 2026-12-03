@@ -31,7 +31,7 @@ func setupTestRouter() *httptest.Server {
 		mustRegisterProvider(registry, emailProvider)
 	}
 
-	router := api.SetupRouter(registry, nil, nil)
+	router := api.SetupRouter(registry, nil, nil, "dev")
 	return httptest.NewServer(router)
 }
 

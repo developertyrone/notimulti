@@ -107,7 +107,7 @@ func setupTestServer(t *testing.T) (*http.Server, *providers.Registry, *sql.DB, 
 	}
 
 	// Setup router with nil repository (not testing history in this test)
-	router := api.SetupRouter(registry, logger, nil)
+	router := api.SetupRouter(registry, logger, nil, "dev")
 
 	// Create HTTP server
 	server := &http.Server{

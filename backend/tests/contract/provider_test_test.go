@@ -22,7 +22,7 @@ func TestPostProviderTest_Success(t *testing.T) {
 	// emailConfig := &providers.EmailConfig{...}
 	// emailProvider, _ := providers.NewEmailProvider("email-test", emailConfig)
 	// registry.Register(emailProvider)
-	// router := api.SetupRouter(registry, nil, nil)
+	// router := api.SetupRouter(registry, nil, nil, "dev")
 	// ts := httptest.NewServer(router)
 	// defer ts.Close()
 	// resp, _ := http.Post(ts.URL+"/api/v1/providers/email-test/test", "", nil)
@@ -43,7 +43,7 @@ func TestPostProviderTest_ProviderNotFound(t *testing.T) {
 	// 
 	// Example implementation:
 	// registry := providers.NewRegistry() // empty registry
-	// router := api.SetupRouter(registry, nil, nil)
+	// router := api.SetupRouter(registry, nil, nil, "dev")
 	// ts := httptest.NewServer(router)
 	// defer ts.Close()
 	// resp, _ := http.Post(ts.URL+"/api/v1/providers/non-existent/test", "", nil)
@@ -85,7 +85,7 @@ func TestPostProviderTest_ResponseTime(t *testing.T) {
 	// emailConfig := &providers.EmailConfig{...}
 	// emailProvider, _ := providers.NewEmailProvider("email-test", emailConfig)
 	// registry.Register(emailProvider)
-	// router := api.SetupRouter(registry, nil, nil)
+	// router := api.SetupRouter(registry, nil, nil, "dev")
 	// ts := httptest.NewServer(router)
 	// defer ts.Close()
 	// start := time.Now()

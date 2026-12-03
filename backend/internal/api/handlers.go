@@ -137,12 +137,13 @@ func HandleSendNotification(registry *providers.Registry, logger *storage.Notifi
 	}
 }
 
-// HandleHealthCheck handles GET /api/v1/health
-func HandleHealthCheck() gin.HandlerFunc {
+// HandleHealthCheck handles GET /api/v1/health. version is the build version
+// injected via ldflags (see cmd/server); it defaults to "dev".
+func HandleHealthCheck(version string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.JSON(http.StatusOK, HealthResponse{
 			Status:    "ok",
-			Version:   "1.0.0",
+			Version:   version,
 			Timestamp: time.Now(),
 		})
 	}

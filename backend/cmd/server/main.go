@@ -20,6 +20,12 @@ import (
 	"github.com/joho/godotenv"
 )
 
+// Version is the build version reported by GET /api/v1/health. It defaults to
+// "dev" and is overridden at build time, for example:
+//
+//	go build -ldflags "-X main.Version=v1.2.3" ./cmd/server
+var Version = "dev"
+
 const (
 	defaultRetentionDays = 90
 	retentionInterval    = 24 * time.Hour
@@ -35,7 +41,7 @@ func main() {
 
 	// Initialize logger
 	logger := logging.InitLogger()
-	logger.Info("Starting notification server", "version", "1.0.0")
+	logger.Info("Starting notification server", "version", Version)
 
 	// Initialize database
 	// T070: Use DB_PATH environment variable with default
@@ -175,7 +181,7 @@ func main() {
 	logger.Info("Configuration watcher started", "directory", configDir)
 
 	// Setup API router and serve frontend from built assets (copied into /app/cmd/server/dist)
-	router := api.SetupRouter(registry, notifLogger, repo)
+	router := api.SetupRouter(registry, notifLogger, repo, Version)
 	api.ServeFrontendFromDisk(router, "./cmd/server/dist")
 
 	// Get server port
