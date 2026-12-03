@@ -37,3 +37,45 @@ gotgbot/v2 and go-mail are stdlib-only at their core (no third-party runtime req
 ### Verdict
 
 No known advisories on any pinned version. Supply-chain gate: PASS for planning; re-scan required at implementation close-out.
+
+## 2026-12-03 — implementation close-out (final go.sum scan, ticket #23)
+
+Scanner: OSV.dev `POST /v1/query` (package name + selected version, ecosystem Go), run over the final build list from `go list -m all` (61 modules) after `go mod tidy`. Raw responses archived in the session scratch (`osv-final-results.json`).
+
+### New dependency re-check
+
+| Package | Pinned version | OSV findings |
+|---|---|---|
+| github.com/PaulSonOfLars/gotgbot/v2 | v2.0.0-rc.37 | **0** |
+
+`github.com/go-telegram-bot-api/telegram-bot-api/v5` is no longer in `go.mod` or `go.sum`.
+
+### Full build-list findings (itemized)
+
+The full-graph scan surfaces 65 advisory IDs in 8 pre-existing transitive modules. "In server build" = module provides at least one package reached by `go list -deps ./cmd/server`; the others are module-graph/test-only entries and are not compiled into the server binary.
+
+| Module | Version | Advisories | In server build |
+|---|---|---|---|
+| `golang.org/x/crypto` | `v0.40.0` | 34 | yes |
+| `golang.org/x/net` | `v0.42.0` | 18 | yes |
+| `github.com/quic-go/quic-go` | `v0.54.0` | 6 | yes |
+| `golang.org/x/mod` | `v0.25.0` | 2 | no |
+| `golang.org/x/text` | `v0.27.0` | 2 | yes |
+| `github.com/yuin/goldmark` | `v1.4.13` | 1 | no |
+| `golang.org/x/sys` | `v0.35.0` | 1 | yes |
+| `rsc.io/pdf` | `v0.1.1` | 1 | no |
+
+Advisory IDs:
+
+- `golang.org/x/crypto`: GHSA-45gg-vh54-h5m9, GHSA-5cgq-3rg8-m6cv, GHSA-78mq-xcr3-xm33, GHSA-89gr-r52h-f8rx, GHSA-9m57-25v3-79x9, GHSA-f5wc-c3c7-36mc, GHSA-f6x5-jh6r-wrfv, GHSA-j5w8-q4qc-rx2x, GHSA-jppx-rxg9-jmrx, GHSA-q4h4-gmj2-qvw2, GHSA-qpw4-5x99-6vjp, GHSA-rm3j-f69w-wqmq, GHSA-vgwf-h737-ff37, GHSA-w879-237q-wc7r, GHSA-x527-x647-q7gg, GO-2025-4116, GO-2025-4134, GO-2025-4135, GO-2026-5005, GO-2026-5006, GO-2026-5013, GO-2026-5014, GO-2026-5015, GO-2026-5016, GO-2026-5017, GO-2026-5018, GO-2026-5019, GO-2026-5020, GO-2026-5021, GO-2026-5033, GO-2026-5932, GO-2026-6303, GO-2026-6354, GO-2026-6355
+- `golang.org/x/net`: GHSA-5cv4-jp36-h3mw, GO-2026-4440, GO-2026-4441, GO-2026-4918, GO-2026-5025, GO-2026-5026, GO-2026-5027, GO-2026-5028, GO-2026-5029, GO-2026-5030, GO-2026-5942, GO-2026-6603, GO-2026-6610, GO-2026-6611, GO-2026-6612, GO-2026-6617, GO-2026-6860, GO-2026-6866
+- `github.com/quic-go/quic-go`: GHSA-47m2-4cr7-mhcw, GHSA-g754-hx8w-x2g6, GHSA-vvgj-x9jq-8cj9, GO-2025-4017, GO-2025-4233, GO-2026-5676
+- `golang.org/x/mod`: GO-2026-6179, GO-2026-6180
+- `golang.org/x/text`: GO-2026-5970, GO-2026-6629
+- `github.com/yuin/goldmark`: GO-2026-5320
+- `golang.org/x/sys`: GO-2026-5024
+- `rsc.io/pdf`: GO-2026-5781
+
+### Verdict
+
+The dependency added by ticket #23 (`gotgbot/v2` rc.37) scans clean, and the removed library is gone. The repository-wide scan is **not** clean: 65 advisory IDs exist in pre-existing transitive modules (5 of the affected modules are compiled into the server). These versions predate this change; remediation requires a coordinated dependency upgrade (gin/quic-go/x-* family) and is out of scope for the Telegram provider swap. Track it as a separate dependency-upgrade ticket; do not merge this scan as a clean bill of health.
