@@ -1,8 +1,14 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
+	"fmt"
 )
+
+// cleanupBatchSize bounds how many rows a single retention delete statement
+// removes, keeping write locks short on the single-connection SQLite pool.
+const cleanupBatchSize = 5000
 
 // Repository handles database queries for notification history
 type Repository struct {
@@ -182,9 +188,39 @@ func (r *Repository) GetNotificationByID(id int) (*NotificationLogEntry, error) 
 	return &entry, nil
 }
 
-// CleanupOldLogs removes notifications older than the retention period
-func (r *Repository) CleanupOldLogs(retentionDays int) error {
-	query := `DELETE FROM notification_logs WHERE created_at < datetime('now', '-' || ? || ' days')`
-	_, err := r.db.Exec(query, retentionDays)
-	return err
+// CleanupOldLogs removes notifications older than the retention period in
+// bounded batches. It returns the number of rows deleted. A non-positive
+// retention period disables cleanup and is a no-op.
+func (r *Repository) CleanupOldLogs(ctx context.Context, retentionDays int) (int64, error) {
+	if retentionDays <= 0 {
+		return 0, nil
+	}
+
+	const query = `DELETE FROM notification_logs WHERE id IN (
+		SELECT id FROM notification_logs
+		WHERE created_at < datetime('now', '-' || ? || ' days')
+		LIMIT ?
+	)`
+
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return total, fmt.Errorf("cleanup old logs: %w", err)
+		}
+
+		result, err := r.db.ExecContext(ctx, query, retentionDays, cleanupBatchSize)
+		if err != nil {
+			return total, fmt.Errorf("cleanup old logs: %w", err)
+		}
+
+		deleted, err := result.RowsAffected()
+		if err != nil {
+			return total, fmt.Errorf("cleanup old logs: rows affected: %w", err)
+		}
+		total += deleted
+
+		if deleted < cleanupBatchSize {
+			return total, nil
+		}
+	}
 }

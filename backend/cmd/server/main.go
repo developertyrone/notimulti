@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -15,6 +18,11 @@ import (
 	"github.com/developertyrone/notimulti/internal/providers"
 	"github.com/developertyrone/notimulti/internal/storage"
 	"github.com/joho/godotenv"
+)
+
+const (
+	defaultRetentionDays = 90
+	retentionInterval    = 24 * time.Hour
 )
 
 func main() {
@@ -59,6 +67,9 @@ func main() {
 	// Initialize repository for notification history queries
 	repo := storage.NewRepository(dbWrapper.GetConn())
 	logger.Info("Repository initialized")
+
+	// Enforce notification log retention (once now, then daily)
+	retention := startRetention(repo, retentionDaysFromEnv(logger), logger)
 
 	// Load provider configurations
 	// T070: Use CONFIG_DIR environment variable with default
@@ -192,6 +203,11 @@ func main() {
 		logger.Error("Error stopping watcher", "error", err)
 	}
 
+	// Stop retention cleanup
+	if retention != nil {
+		retention.Stop()
+	}
+
 	// Graceful shutdown with 10 second timeout
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -208,6 +224,117 @@ func main() {
 	}
 
 	logger.Info("Server stopped")
+}
+
+// logCleaner is the slice of the repository the retention runner needs.
+type logCleaner interface {
+	CleanupOldLogs(ctx context.Context, retentionDays int) (int64, error)
+}
+
+// retentionRunner enforces notification log retention on a fixed interval.
+type retentionRunner struct {
+	cleaner  logCleaner
+	days     int
+	interval time.Duration
+	logger   *slog.Logger
+	ctx      context.Context
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
+}
+
+func newRetentionRunner(cleaner logCleaner, days int, interval time.Duration, logger *slog.Logger) *retentionRunner {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &retentionRunner{
+		cleaner:  cleaner,
+		days:     days,
+		interval: interval,
+		logger:   logger,
+		ctx:      ctx,
+		cancel:   cancel,
+	}
+}
+
+// startRetention logs the retention policy once and starts the cleanup loop.
+// A non-positive retention period disables retention entirely.
+func startRetention(cleaner logCleaner, days int, logger *slog.Logger) *retentionRunner {
+	if days <= 0 {
+		logger.Info("Notification log retention disabled", "log_retention_days", days)
+		return nil
+	}
+
+	logger.Info("Notification log retention enabled",
+		"log_retention_days", days,
+		"check_interval", retentionInterval)
+
+	runner := newRetentionRunner(cleaner, days, retentionInterval, logger)
+	runner.Start()
+	return runner
+}
+
+func (r *retentionRunner) Start() {
+	r.wg.Add(1)
+	go r.run()
+}
+
+func (r *retentionRunner) run() {
+	defer r.wg.Done()
+
+	// Run once at startup, after schema initialization.
+	r.cleanup()
+
+	ticker := time.NewTicker(r.interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-ticker.C:
+			r.cleanup()
+		}
+	}
+}
+
+func (r *retentionRunner) cleanup() {
+	deleted, err := r.cleaner.CleanupOldLogs(r.ctx, r.days)
+	if err != nil {
+		if r.ctx.Err() != nil {
+			return // shutdown cancelled an in-flight cleanup
+		}
+		r.logger.Error("Notification log retention cleanup failed",
+			"error", err,
+			"retention_days", r.days)
+		return
+	}
+
+	r.logger.Info("Notification log retention cleanup completed",
+		"rows_deleted", deleted,
+		"retention_days", r.days)
+}
+
+// Stop cancels the cleanup loop and waits for it to exit.
+func (r *retentionRunner) Stop() {
+	r.cancel()
+	r.wg.Wait()
+}
+
+// retentionDaysFromEnv reads LOG_RETENTION_DAYS, defaulting to 90 when unset
+// or invalid. Zero and negative values disable cleanup.
+func retentionDaysFromEnv(logger *slog.Logger) int {
+	raw := os.Getenv("LOG_RETENTION_DAYS")
+	if raw == "" {
+		return defaultRetentionDays
+	}
+
+	days, err := strconv.Atoi(raw)
+	if err != nil {
+		logger.Warn("Invalid LOG_RETENTION_DAYS; using default",
+			"value", raw,
+			"default", defaultRetentionDays)
+		return defaultRetentionDays
+	}
+
+	return days
 }
 
 // Helper functions to parse type-specific configs

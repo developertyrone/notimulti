@@ -2,17 +2,30 @@ package providers
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"syscall"
 	"time"
 
-	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
+	"github.com/PaulSonOfLars/gotgbot/v2"
+)
+
+const (
+	telegramDefaultTimeout = 5 * time.Second
+	telegramMaxAttempts    = 3
 )
 
 // TelegramProvider implements the Provider interface for Telegram Bot API
 type TelegramProvider struct {
 	id             string
-	bot            *tgbotapi.BotAPI
+	bot            *gotgbot.Bot
+	client         *http.Client
 	config         *TelegramConfig
+	timeout        time.Duration
 	lastTestAt     *time.Time
 	lastTestStatus string
 }
@@ -27,24 +40,28 @@ func NewTelegramProvider(id string, config *TelegramConfig) (*TelegramProvider, 
 		return nil, fmt.Errorf("bot_token is required")
 	}
 
-	var (
-		bot *tgbotapi.BotAPI
-		err error
-	)
+	timeout := telegramRequestTimeout(config)
+	client := &http.Client{Timeout: timeout}
 
-	if config.APIEndpoint != "" {
-		bot, err = tgbotapi.NewBotAPIWithAPIEndpoint(config.BotToken, config.APIEndpoint)
-	} else {
-		bot, err = tgbotapi.NewBotAPI(config.BotToken)
-	}
+	bot, err := gotgbot.NewBot(config.BotToken, &gotgbot.BotOpts{
+		BotClient: &gotgbot.BaseBotClient{
+			Client: *client,
+			DefaultRequestOpts: &gotgbot.RequestOpts{
+				APIURL:  telegramAPIURL(config.APIEndpoint),
+				Timeout: timeout,
+			},
+		},
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create bot API: %w", err)
 	}
 
 	return &TelegramProvider{
-		id:     id,
-		bot:    bot,
-		config: config,
+		id:      id,
+		bot:     bot,
+		client:  client,
+		config:  config,
+		timeout: timeout,
 	}, nil
 }
 
@@ -69,36 +86,28 @@ func (tp *TelegramProvider) Send(ctx context.Context, notification *Notification
 		parseMode = "HTML"
 	}
 
-	message := tgbotapi.NewMessage(chatID, notification.Message)
-	message.ParseMode = parseMode
-
-	// Add optional subject as reply_markup or in message
+	text := notification.Message
 	if notification.Subject != "" {
-		message.Text = fmt.Sprintf("<b>%s</b>\n\n%s", notification.Subject, notification.Message)
+		text = fmt.Sprintf("<b>%s</b>\n\n%s", notification.Subject, notification.Message)
 	}
 
-	// Apply timeout from config (default 5s)
-	timeout := 5 * time.Second
-	if tp.config.TimeoutSeconds > 0 {
-		timeout = time.Duration(tp.config.TimeoutSeconds) * time.Second
-	}
-
-	// Create context with timeout for retries
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	// Bound the whole send (attempts and backoff) by the configured timeout.
+	ctx, cancel := context.WithTimeout(ctx, tp.timeout)
 	defer cancel()
 
-	// Retry logic with exponential backoff
-	backoffMs := []int{1000, 2000, 4000} // 1s, 2s, 4s
+	// Retry logic with exponential backoff: 1s, 2s (the 4s slot is kept for
+	// the documented 1s/2s/4s schedule but is not reached with three attempts).
+	backoff := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
 	var lastErr error
 
-	for attempt := 0; attempt < 3; attempt++ {
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("context cancelled: %w", ctx.Err())
-		default:
+	for attempt := 0; attempt < telegramMaxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("context cancelled: %w", err)
 		}
 
-		_, err := tp.bot.Send(message)
+		_, err := tp.bot.SendMessageWithContext(ctx, chatID, text, &gotgbot.SendMessageOpts{
+			ParseMode: parseMode,
+		})
 		if err == nil {
 			return nil
 		}
@@ -111,11 +120,12 @@ func (tp *TelegramProvider) Send(ctx context.Context, notification *Notification
 		}
 
 		// Sleep with exponential backoff if not the last attempt
-		if attempt < 2 {
-			backoff := time.Duration(backoffMs[attempt]) * time.Millisecond
+		if attempt < telegramMaxAttempts-1 {
+			timer := time.NewTimer(backoff[attempt])
 			select {
-			case <-time.After(backoff):
+			case <-timer.C:
 			case <-ctx.Done():
+				timer.Stop()
 				return fmt.Errorf("context cancelled during retry: %w", ctx.Err())
 			}
 		}
@@ -126,11 +136,11 @@ func (tp *TelegramProvider) Send(ctx context.Context, notification *Notification
 
 // GetStatus returns the current status of the provider
 func (tp *TelegramProvider) GetStatus() *ProviderStatus {
-	_, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), tp.timeout)
 	defer cancel()
 
 	// Try to get bot info to verify connectivity
-	user, err := tp.bot.GetMe()
+	user, err := tp.bot.GetMeWithContext(ctx, nil)
 	if err != nil {
 		return &ProviderStatus{
 			Status:         StatusError,
@@ -144,7 +154,7 @@ func (tp *TelegramProvider) GetStatus() *ProviderStatus {
 	return &ProviderStatus{
 		Status:         StatusActive,
 		LastUpdated:    time.Now(),
-		ErrorMessage:   fmt.Sprintf("Bot: @%s (%s)", user.UserName, user.FirstName),
+		ErrorMessage:   fmt.Sprintf("Bot: @%s (%s)", user.Username, user.FirstName),
 		LastTestAt:     tp.lastTestAt,     // T049
 		LastTestStatus: tp.lastTestStatus, // T049
 	}
@@ -203,8 +213,11 @@ func (tp *TelegramProvider) Test(ctx context.Context) error {
 	return nil
 }
 
-// Close performs cleanup (Telegram doesn't require explicit cleanup)
+// Close performs cleanup by closing idle HTTP connections.
 func (tp *TelegramProvider) Close() error {
+	if tp.client != nil {
+		tp.client.CloseIdleConnections()
+	}
 	return nil
 }
 
@@ -224,27 +237,39 @@ func isRetryableError(err error) bool {
 		return false
 	}
 
-	errStr := err.Error()
+	// A cancelled or expired caller context is terminal; retrying cannot help.
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
 
-	// Rate limit (429) or other API errors
-	if apiErr, ok := err.(tgbotapi.Error); ok {
-		// RetryAfter indicates rate limiting - this is retryable
-		if apiErr.RetryAfter > 0 {
+	var telegramErr *gotgbot.TelegramError
+	if errors.As(err, &telegramErr) {
+		// Rate limiting (429) is retryable; RetryAfter is Telegram's hint for it.
+		if telegramErr.Code == http.StatusTooManyRequests {
 			return true
 		}
+		if telegramErr.ResponseParams != nil && telegramErr.ResponseParams.RetryAfter > 0 {
+			return true
+		}
+		// Transient server-side failures are retryable, client errors are not.
+		return telegramErr.Code >= http.StatusInternalServerError
 	}
 
-	// Timeout or connection errors
-	retryableErrors := []string{
-		"timeout",
-		"connection refused",
-		"connection reset",
-		"EOF",
-		"temporary failure",
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
 	}
 
-	for _, retryable := range retryableErrors {
-		if contains(errStr, retryable) {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+
+	// Fall back to text matching for errors that escape the typed checks.
+	errText := strings.ToLower(err.Error())
+	for _, fragment := range []string{"timeout", "connection refused", "connection reset", "eof", "temporary failure"} {
+		if strings.Contains(errText, fragment) {
 			return true
 		}
 	}
@@ -252,7 +277,25 @@ func isRetryableError(err error) bool {
 	return false
 }
 
-// Helper function to check if string contains substring
-func contains(s, substr string) bool {
-	return len(s) >= len(substr) && (s == substr || len(substr) == 0 || (len(substr) <= len(s)))
+// telegramRequestTimeout returns the configured timeout, defaulting to 5s.
+func telegramRequestTimeout(config *TelegramConfig) time.Duration {
+	if config.TimeoutSeconds > 0 {
+		return time.Duration(config.TimeoutSeconds) * time.Second
+	}
+	return telegramDefaultTimeout
+}
+
+// telegramAPIURL converts a legacy go-telegram-bot-api endpoint template
+// (https://host/bot%s/%s) into the base URL expected by gotgbot/v2. A plain
+// base URL is returned unchanged so both config shapes keep working.
+func telegramAPIURL(endpoint string) string {
+	endpoint = strings.TrimSpace(endpoint)
+	endpoint = strings.TrimSuffix(endpoint, "/")
+
+	const legacySuffix = "/bot%s/%s"
+	if strings.HasSuffix(endpoint, legacySuffix) {
+		return strings.TrimSuffix(endpoint, legacySuffix)
+	}
+
+	return endpoint
 }
