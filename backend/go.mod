@@ -1,13 +1,13 @@
 module github.com/developertyrone/notimulti
 
-go 1.23.0
+go 1.24
 
 toolchain go1.24.10
 
 require (
+	github.com/PaulSonOfLars/gotgbot/v2 v2.0.0-rc.37
 	github.com/fsnotify/fsnotify v1.9.0
 	github.com/gin-gonic/gin v1.11.0
-	github.com/go-telegram-bot-api/telegram-bot-api/v5 v5.5.1
 	github.com/google/uuid v1.6.0
 	github.com/joho/godotenv v1.5.1
 	github.com/mattn/go-sqlite3 v1.14.32
