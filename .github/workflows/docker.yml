@@ -249,6 +249,10 @@ jobs:
             ${{ steps.meta.outputs.labels }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          # Stamp the release version into main.Version for GET /api/v1/health.
+          # Falls back to the Dockerfile default ("dev") when no tag is found.
+          build-args: |
+            VERSION=${{ steps.release_tag.outputs.full || 'dev' }}
           # T095: Layer caching
           cache-from: type=gha
           cache-to: type=gha,mode=max
