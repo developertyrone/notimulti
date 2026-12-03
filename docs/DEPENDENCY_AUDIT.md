@@ -79,3 +79,35 @@ Advisory IDs:
 ### Verdict
 
 The dependency added by ticket #23 (`gotgbot/v2` rc.37) scans clean, and the removed library is gone. The repository-wide scan is **not** clean: 65 advisory IDs exist in pre-existing transitive modules (5 of the affected modules are compiled into the server). These versions predate this change; remediation requires a coordinated dependency upgrade (gin/quic-go/x-* family) and is out of scope for the Telegram provider swap. Track it as a separate dependency-upgrade ticket; do not merge this scan as a clean bill of health.
+
+## 2026-12-03 — implementation close-out (final go.sum scan, ticket #24)
+
+Scanner: OSV.dev `POST /v1/query` (package name + selected version, ecosystem Go), run over the final build list from `go list -m all` (61 modules including the main module; 60 dependencies) after `go mod tidy`. Raw responses archived in session scratch (`osv-final-results.json`; the ticket #23 snapshot is kept alongside as `osv-final-results-ticket23.json`).
+
+### New dependency re-check
+
+| Package | Pinned version | OSV findings |
+|---|---|---|
+| github.com/wneessen/go-mail | v0.8.2 | **0** |
+
+`gopkg.in/gomail.v2` is no longer in `go.mod` or `go.sum`.
+
+### Module graph change caused by the pin
+
+go-mail v0.8.2 declares `go 1.26.10` in its own `go.mod`, so `go get`/`go mod tidy` raised this module's `go` directive from `1.24` to `1.26.10` and dropped the now-redundant `toolchain go1.24.10` line. Builders therefore need a Go toolchain of at least 1.26.10; `golang:1.23-alpine` already relied on `GOTOOLCHAIN=auto` for the previous 1.24.10 toolchain line, so no build-file behaviour changes beyond the toolchain version it downloads. This bump also upgraded the `golang.org/x/*` family: `x/crypto` 0.40.0→0.58.0, `x/net` 0.42.0→0.60.0, `x/mod` 0.25.0→0.41.0, `x/sync` 0.16.0→0.24.0, `x/sys` 0.35.0→0.49.0, `x/text` 0.27.0→0.43.0, `x/tools` 0.34.0→0.51.0.
+
+### Delta vs the ticket #23 scan
+
+The full graph now surfaces **11 advisory IDs in 5 modules**, down from 65 IDs in 8 modules: the `x/*` upgrades cleared 54 unique advisory IDs. Three advisory IDs persist at their new versions (`GO-2026-5932` in `x/crypto`, `GO-2026-6860` and `GO-2026-6866` in `x/net`); no advisory ID appears that was absent from the prior scan. `x/mod`, `x/text` and `x/sys` are now clean.
+
+| Module | Version | Advisories | In server build |
+|---|---|---|---|
+| `golang.org/x/crypto` | `v0.58.0` | 1 — GO-2026-5932 | yes |
+| `golang.org/x/net` | `v0.60.0` | 2 — GO-2026-6860, GO-2026-6866 | yes |
+| `github.com/quic-go/quic-go` | `v0.54.0` | 6 — GHSA-47m2-4cr7-mhcw, GHSA-g754-hx8w-x2g6, GHSA-vvgj-x9jq-8cj9, GO-2025-4017, GO-2025-4233, GO-2026-5676 | yes |
+| `github.com/yuin/goldmark` | `v1.4.13` | 1 — GO-2026-5320 | no |
+| `rsc.io/pdf` | `v0.1.1` | 1 — GO-2026-5781 | no |
+
+### Verdict
+
+The dependency added by ticket #24 (`go-mail` v0.8.2) scans clean, and the removed library is gone. The remaining 11 advisory IDs are the pre-existing transitives recorded above and in the ticket #23 close-out (quic-go and the two non-build modules are untouched by this swap; the x/crypto and x/net IDs persist at the upgraded versions). The repository-wide scan is still **not** clean; remediation remains a separate dependency-upgrade ticket, and this scan is not a clean bill of health.
