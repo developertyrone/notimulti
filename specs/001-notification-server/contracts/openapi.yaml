@@ -135,14 +135,17 @@ paths:
                     type: "telegram"
                     status: "active"
                     last_updated: "2025-11-03T10:00:00Z"
+                    status_checked_at: "2025-11-03T10:00:15Z"
                   - id: "email-prod"
                     type: "email"
                     status: "active"
                     last_updated: "2025-11-03T09:30:00Z"
+                    status_checked_at: "2025-11-03T09:30:15Z"
                   - id: "telegram-backup"
                     type: "telegram"
                     status: "disabled"
                     last_updated: "2025-11-02T15:00:00Z"
+                    status_checked_at: "2025-11-03T10:00:15Z"
 
   /providers/{id}:
     get:
@@ -263,6 +266,12 @@ components:
           format: date-time
           description: Timestamp of last configuration update
           example: "2025-11-03T10:00:00Z"
+        status_checked_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: Timestamp of the last background provider status check; omitted before the first check
+          example: "2025-11-03T10:00:15Z"
         error_message:
           type: string
           nullable: true

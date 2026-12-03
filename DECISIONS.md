@@ -4,6 +4,35 @@ Choices made while implementing specs where the brief was silent or where the
 library's real API forced a deviation. External behaviour is preserved unless a
 decision says otherwise.
 
+## Ticket #25 — Cached provider status
+
+- **Registration seeds an `initializing` placeholder without probing.** The
+  background loop refreshes immediately at startup, so a slow or unreachable
+  provider cannot delay registration or startup. `status_checked_at` is omitted
+  until the first real probe; the rest of the provider JSON is unchanged.
+- **Refresh probes are context-aware but `GetStatus()` is still the probe.**
+  Telegram and email implement an optional `GetStatusWithContext`; the registry
+  caps each probe at 10s and each provider still applies its configured
+  timeout. Stubs and `FailedProvider` fall back to `GetStatus()`, which is
+  expected to be self-bounded.
+- **A generation guard drops stale refresh results.** If a provider is replaced
+  or removed while its probe is in flight, the result is discarded instead of
+  overwriting the newer provider's cache entry.
+- **Cache updates preserve the config checksum.** Periodic probes do not know
+  the checksum, so an empty incoming checksum is carried over from the previous
+  snapshot; hot reload can keep comparing against the cache rather than
+  probing.
+- **Hot reload registers/replaces before seeding.** The provider becomes
+  visible immediately; the seed probe then populates the cache. Removed and
+  disabled providers drop their cache entry through `Registry.Remove`.
+- **The test button synthesizes the cached status from its result.** Success
+  stores active/`success`; failure stores error/`failed` with the test error.
+  Rate limiting also reads the cache, so POST `/providers/:id/test` performs no
+  extra status probe.
+- **Invalid `STATUS_REFRESH_SECONDS` falls back to 30; out-of-range values are
+  clamped to 5–300** (with a WARN log). This matches the documented default and
+  keeps the cache from being refreshed more aggressively than intended.
+
 ## Ticket #26 — Notification log retention
 
 - **Invalid `LOG_RETENTION_DAYS` falls back to 90 with a WARN log.** The brief
