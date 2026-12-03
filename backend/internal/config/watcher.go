@@ -187,24 +187,23 @@ func (w *Watcher) handleCreateOrWrite(path, configID string) {
 	}
 
 	// Check if provider already exists
-	existingProvider, err := w.registry.Get(configID)
-
-	if err != nil {
+	if _, err := w.registry.Get(configID); err != nil {
 		// Provider doesn't exist - this is a CREATE event
 		w.handleCreate(config)
-	} else {
-		// Provider exists - check if config actually changed
-		existingStatus := existingProvider.GetStatus()
-		if existingStatus != nil && existingStatus.ConfigChecksum == config.Checksum {
-			w.logger.Debug("Configuration unchanged (same checksum), skipping reload",
-				"config_id", configID,
-				"checksum", config.Checksum)
-			return
-		}
-
-		// Config changed - this is a WRITE event
-		w.handleWrite(config)
+		return
 	}
+
+	// Provider exists - compare against the cached checksum, never a probe.
+	if cached, err := w.registry.CachedStatus(configID); err == nil &&
+		cached.Status != nil && cached.Status.ConfigChecksum == config.Checksum {
+		w.logger.Debug("Configuration unchanged (same checksum), skipping reload",
+			"config_id", configID,
+			"checksum", config.Checksum)
+		return
+	}
+
+	// Config changed - this is a WRITE event
+	w.handleWrite(config)
 }
 
 // handleCreate processes CREATE events (new provider)
@@ -269,12 +268,8 @@ func (w *Watcher) handleCreate(config *ProviderConfig) {
 		}
 	}
 
-	// Update provider status with checksum
-	if status := provider.GetStatus(); status != nil {
-		status.ConfigChecksum = config.Checksum
-	}
-
-	// Register the provider (even if failed)
+	// Register the provider (even if failed) before probing, so a slow seed
+	// probe cannot delay the provider becoming visible.
 	if err := w.registry.Register(provider); err != nil {
 		w.logger.Error("Failed to register provider",
 			"id", config.ID,
@@ -286,6 +281,7 @@ func (w *Watcher) handleCreate(config *ProviderConfig) {
 		}
 		return
 	}
+	w.seedCachedStatus(provider, config.Checksum)
 
 	w.logger.Info("Provider created successfully",
 		"id", config.ID,
@@ -354,11 +350,6 @@ func (w *Watcher) handleWrite(config *ProviderConfig) {
 		}
 	}
 
-	// Update provider status with checksum
-	if status := newProvider.GetStatus(); status != nil {
-		status.ConfigChecksum = config.Checksum
-	}
-
 	// Replace the provider atomically (even if failed)
 	if err := w.registry.Replace(config.ID, newProvider); err != nil {
 		w.logger.Error("Failed to replace provider",
@@ -371,10 +362,30 @@ func (w *Watcher) handleWrite(config *ProviderConfig) {
 		}
 		return
 	}
+	w.seedCachedStatus(newProvider, config.Checksum)
 
 	w.logger.Info("Provider updated successfully",
 		"id", config.ID,
 		"type", config.Type)
+}
+
+// seedCachedStatus refreshes the registry cache after an add or replace.
+func (w *Watcher) seedCachedStatus(provider providers.Provider, checksum string) {
+	status := provider.GetStatus()
+	if status == nil {
+		return
+	}
+
+	// Copy before setting the checksum: FailedProvider returns its internal
+	// status pointer, which the refresh loop may read concurrently.
+	snapshot := *status
+	snapshot.ConfigChecksum = checksum
+
+	if err := w.registry.UpdateCachedStatus(provider.GetID(), &snapshot, time.Now()); err != nil {
+		w.logger.Warn("Failed to seed cached provider status",
+			"id", provider.GetID(),
+			"error", err)
+	}
 }
 
 // handleRemove processes REMOVE events (provider deletion)

@@ -151,14 +151,16 @@ func HandleHealthCheck() gin.HandlerFunc {
 // HandleGetProviders handles GET /api/v1/providers
 func HandleGetProviders(registry *providers.Registry) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		providersList := registry.List()
+		// Read from the registry cache only: live probes are the background
+		// refresh loop's job, not the dashboard polling path.
+		providersList := registry.ListCached()
 		response := make([]gin.H, len(providersList))
 
-		for i, p := range providersList {
-			status := p.GetStatus()
+		for i, cached := range providersList {
+			status := cached.Status
 			summary := gin.H{
-				"id":           p.GetID(),
-				"type":         p.GetType(),
+				"id":           cached.ID,
+				"type":         cached.Type,
 				"status":       status.Status,
 				"last_updated": status.LastUpdated,
 			}
@@ -176,6 +178,11 @@ func HandleGetProviders(registry *providers.Registry) gin.HandlerFunc {
 				summary["last_test_status"] = status.LastTestStatus
 			}
 
+			// Expose staleness without triggering a probe.
+			if !cached.CheckedAt.IsZero() {
+				summary["status_checked_at"] = cached.CheckedAt.Format(time.RFC3339)
+			}
+
 			response[i] = summary
 		}
 
@@ -190,20 +197,20 @@ func HandleGetProviders(registry *providers.Registry) gin.HandlerFunc {
 func HandleGetProvider(registry *providers.Registry) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := c.Param("id")
-		provider, err := registry.Get(id)
+		cached, err := registry.CachedStatus(id)
 
-		if err != nil || provider == nil {
+		if err != nil {
 			c.JSON(http.StatusNotFound, gin.H{
 				"error": fmt.Sprintf("provider not found: %s", id),
 			})
 			return
 		}
 
-		status := provider.GetStatus()
+		status := cached.Status
 
 		response := gin.H{
-			"id":              provider.GetID(),
-			"type":            provider.GetType(),
+			"id":              cached.ID,
+			"type":            cached.Type,
 			"status":          status.Status,
 			"last_updated":    status.LastUpdated,
 			"config_checksum": status.ConfigChecksum,
@@ -212,6 +219,11 @@ func HandleGetProvider(registry *providers.Registry) gin.HandlerFunc {
 		// Include error message if present
 		if status.ErrorMessage != "" {
 			response["error_message"] = status.ErrorMessage
+		}
+
+		// Expose staleness without triggering a probe.
+		if !cached.CheckedAt.IsZero() {
+			response["status_checked_at"] = cached.CheckedAt.Format(time.RFC3339)
 		}
 
 		c.JSON(http.StatusOK, response)
@@ -372,10 +384,10 @@ func HandleTestProvider(registry *providers.Registry, logger *storage.Notificati
 			return
 		}
 
-		// T054: Check rate limit (10 seconds between tests)
-		status := provider.GetStatus()
-		if status.LastTestAt != nil {
-			timeSinceLastTest := time.Since(*status.LastTestAt)
+		// T054: Check rate limit (10 seconds between tests) against the cache,
+		// so this path never performs a live probe.
+		if cached, cacheErr := registry.CachedStatus(id); cacheErr == nil && cached.Status.LastTestAt != nil {
+			timeSinceLastTest := time.Since(*cached.Status.LastTestAt)
 			if timeSinceLastTest < 10*time.Second {
 				retryAfter := int((10*time.Second - timeSinceLastTest).Seconds())
 				c.Header("Retry-After", fmt.Sprintf("%d", retryAfter))
@@ -400,6 +412,26 @@ func HandleTestProvider(registry *providers.Registry, logger *storage.Notificati
 
 		testErr := provider.Test(testCtx)
 		testedAt := time.Now()
+
+		// Persist the test outcome immediately so the next GET serves it
+		// without probing; the background loop will refresh it later.
+		cachedTestStatus := &providers.ProviderStatus{
+			Status:         providers.StatusActive,
+			LastUpdated:    testedAt,
+			LastTestAt:     &testedAt,
+			LastTestStatus: "success",
+		}
+		if testErr != nil {
+			cachedTestStatus.Status = providers.StatusError
+			cachedTestStatus.ErrorMessage = testErr.Error()
+			cachedTestStatus.LastTestStatus = "failed"
+		}
+		if cacheErr := registry.UpdateCachedStatus(id, cachedTestStatus, testedAt); cacheErr != nil {
+			logging.LogWithContext(c.Request.Context()).Warn("Failed to update cached provider status after test",
+				"provider_id", id,
+				"error", cacheErr,
+			)
+		}
 
 		// Prepare response
 		response := gin.H{

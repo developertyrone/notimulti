@@ -230,6 +230,104 @@ func TestWatcherEventHandling(t *testing.T) {
 	t.Log("Event handling test completed - watcher processed CREATE/WRITE/REMOVE events")
 }
 
+func TestWatcherMaintainsProviderStatusCache(t *testing.T) {
+	testDir := t.TempDir()
+
+	registry := providers.NewRegistry()
+	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelError}))
+	registry.SetLogger(logger)
+
+	watcher, err := config.NewWatcher(testDir, registry, logger)
+	if err != nil {
+		t.Fatalf("Failed to create watcher: %v", err)
+	}
+	defer stopUnitWatcher(t, watcher)
+
+	watcher.Start()
+	time.Sleep(100 * time.Millisecond)
+
+	configPath := filepath.Join(testDir, "cache-test.json")
+	configContent := `{
+		"id": "cache-test",
+		"type": "email",
+		"enabled": true,
+		"config": {
+			"host": "127.0.0.1",
+			"port": 1,
+			"username": "alerts@example.com",
+			"password": "secret",
+			"from": "alerts@example.com",
+			"use_tls": false,
+			"timeout_seconds": 1
+		}
+	}`
+	if err := os.WriteFile(configPath, []byte(configContent), 0644); err != nil {
+		t.Fatalf("Failed to create config: %v", err)
+	}
+
+	created := waitForCachedStatus(t, registry, "cache-test", func(cached providers.CachedProviderStatus) bool {
+		return !cached.CheckedAt.IsZero()
+	})
+	if created.Status.Status != providers.StatusError {
+		t.Fatalf("cached status = %q, want %q for the unreachable host", created.Status.Status, providers.StatusError)
+	}
+	if created.Status.ConfigChecksum == "" {
+		t.Fatal("cached status has no config checksum after hot reload")
+	}
+	firstChecksum := created.Status.ConfigChecksum
+
+	updatedContent := `{
+		"id": "cache-test",
+		"type": "email",
+		"enabled": true,
+		"config": {
+			"host": "127.0.0.1",
+			"port": 2,
+			"username": "alerts@example.com",
+			"password": "secret",
+			"from": "alerts@example.com",
+			"use_tls": false,
+			"timeout_seconds": 1
+		}
+	}`
+	if err := os.WriteFile(configPath, []byte(updatedContent), 0644); err != nil {
+		t.Fatalf("Failed to update config: %v", err)
+	}
+
+	waitForCachedStatus(t, registry, "cache-test", func(cached providers.CachedProviderStatus) bool {
+		return !cached.CheckedAt.IsZero() && cached.Status.ConfigChecksum != firstChecksum
+	})
+
+	if err := os.Remove(configPath); err != nil {
+		t.Fatalf("Failed to remove config: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := registry.CachedStatus("cache-test"); err != nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("cached status still present after the provider config was removed")
+}
+
+func waitForCachedStatus(t *testing.T, registry *providers.Registry, id string, ready func(providers.CachedProviderStatus) bool) providers.CachedProviderStatus {
+	t.Helper()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		cached, err := registry.CachedStatus(id)
+		if err == nil && ready(cached) {
+			return cached
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	t.Fatalf("cached status for %s did not reach the expected state within 3s", id)
+	return providers.CachedProviderStatus{}
+}
+
 func stopUnitWatcher(t *testing.T, watcher *config.Watcher) {
 	t.Helper()
 	if watcher == nil {

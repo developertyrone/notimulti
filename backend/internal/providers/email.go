@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/textproto"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -28,6 +29,7 @@ type EmailProvider struct {
 	config         *EmailConfig
 	client         *mail.Client
 	timeout        time.Duration
+	lastTestMu     sync.RWMutex
 	lastTestAt     *time.Time
 	lastTestStatus string
 }
@@ -144,21 +146,29 @@ func (ep *EmailProvider) Send(ctx context.Context, notification *Notification) e
 	return fmt.Errorf("failed after 3 retries: %w", lastErr)
 }
 
-// GetStatus returns the current status of the provider
+// GetStatus returns the current status of the provider.
 func (ep *EmailProvider) GetStatus() *ProviderStatus {
-	ctx, cancel := context.WithTimeout(context.Background(), ep.timeout)
+	return ep.GetStatusWithContext(context.Background())
+}
+
+// GetStatusWithContext probes the provider within the caller's context,
+// further bounded by the provider's configured timeout.
+func (ep *EmailProvider) GetStatusWithContext(ctx context.Context) *ProviderStatus {
+	ctx, cancel := context.WithTimeout(ctx, ep.timeout)
 	defer cancel()
+
+	lastTestAt, lastTestStatus := ep.testMetadata()
 
 	// Use a dedicated client: DialWithContext keeps connection state on the
 	// Client, and the shared send client must stay usable concurrently.
 	client, err := newEmailClient(ep.config, ep.timeout)
 	if err != nil {
-		return ep.statusError(fmt.Errorf("SMTP connectivity check failed: %w", err))
+		return ep.statusError(fmt.Errorf("SMTP connectivity check failed: %w", err), lastTestAt, lastTestStatus)
 	}
 
 	// Try to connect to verify configuration
 	if err := client.DialWithContext(ctx); err != nil {
-		return ep.statusError(fmt.Errorf("SMTP connectivity check failed: %w", err))
+		return ep.statusError(fmt.Errorf("SMTP connectivity check failed: %w", err), lastTestAt, lastTestStatus)
 	}
 	defer func() {
 		if closeErr := client.Close(); closeErr != nil {
@@ -170,18 +180,18 @@ func (ep *EmailProvider) GetStatus() *ProviderStatus {
 		Status:         StatusActive,
 		LastUpdated:    time.Now(),
 		ErrorMessage:   fmt.Sprintf("SMTP: %s:%d", ep.config.Host, ep.config.Port),
-		LastTestAt:     ep.lastTestAt,     // T049
-		LastTestStatus: ep.lastTestStatus, // T049
+		LastTestAt:     lastTestAt,     // T049
+		LastTestStatus: lastTestStatus, // T049
 	}
 }
 
-func (ep *EmailProvider) statusError(err error) *ProviderStatus {
+func (ep *EmailProvider) statusError(err error, lastTestAt *time.Time, lastTestStatus string) *ProviderStatus {
 	return &ProviderStatus{
 		Status:         StatusError,
 		LastUpdated:    time.Now(),
 		ErrorMessage:   err.Error(),
-		LastTestAt:     ep.lastTestAt,     // T049
-		LastTestStatus: ep.lastTestStatus, // T049
+		LastTestAt:     lastTestAt,     // T049
+		LastTestStatus: lastTestStatus, // T049
 	}
 }
 
@@ -234,16 +244,33 @@ func (ep *EmailProvider) Test(ctx context.Context) error {
 	err = ep.Send(ctx, testNotification)
 
 	// Update last test metadata (T051)
-	now := time.Now()
-	ep.lastTestAt = &now
-
 	if err != nil {
-		ep.lastTestStatus = "failed"
+		ep.setTestResult(time.Now(), "failed")
 		return fmt.Errorf("test notification failed: %w", err)
 	}
 
-	ep.lastTestStatus = "success"
+	ep.setTestResult(time.Now(), "success")
 	return nil
+}
+
+func (ep *EmailProvider) testMetadata() (*time.Time, string) {
+	ep.lastTestMu.RLock()
+	defer ep.lastTestMu.RUnlock()
+
+	if ep.lastTestAt == nil {
+		return nil, ep.lastTestStatus
+	}
+
+	lastTestAt := *ep.lastTestAt
+	return &lastTestAt, ep.lastTestStatus
+}
+
+func (ep *EmailProvider) setTestResult(at time.Time, status string) {
+	ep.lastTestMu.Lock()
+	defer ep.lastTestMu.Unlock()
+
+	ep.lastTestAt = &at
+	ep.lastTestStatus = status
 }
 
 // Close performs cleanup

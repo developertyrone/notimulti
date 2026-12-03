@@ -41,10 +41,11 @@ const (
 
 // Status constants for providers
 const (
-	StatusActive   = "active"
-	StatusInactive = "inactive"
-	StatusError    = "error"
-	StatusDisabled = "disabled"
+	StatusActive       = "active"
+	StatusInactive     = "inactive"
+	StatusError        = "error"
+	StatusDisabled     = "disabled"
+	StatusInitializing = "initializing"
 )
 
 // TelegramConfig contains Telegram-specific configuration
