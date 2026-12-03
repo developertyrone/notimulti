@@ -111,3 +111,27 @@ The full graph now surfaces **11 advisory IDs in 5 modules**, down from 65 IDs i
 ### Verdict
 
 The dependency added by ticket #24 (`go-mail` v0.8.2) scans clean, and the removed library is gone. The remaining 11 advisory IDs are the pre-existing transitives recorded above and in the ticket #23 close-out (quic-go and the two non-build modules are untouched by this swap; the x/crypto and x/net IDs persist at the upgraded versions). The repository-wide scan is still **not** clean; remediation remains a separate dependency-upgrade ticket, and this scan is not a clean bill of health.
+
+## 2026-12-03 — security bump (owner directive: fix vulnerabilities first)
+
+Bumped to latest OSV-clean releases on `feat/perf-tuning`:
+
+| Module | From | To | Advisories cleared |
+|---|---|---|---|
+| golang.org/x/crypto | v0.58.0 | v0.59.0 | GO-2026-5932 |
+| golang.org/x/net | v0.60.0 | v0.63.0 | GO-2026-6860, GO-2026-6866 |
+| github.com/quic-go/quic-go | v0.54.0 | v0.66.0 | GHSA-47m2-4cr7-mhcw, GHSA-g754-hx8w-x2g6, GHSA-vvgj-x9jq-8cj9, GO-2025-4017, GO-2025-4233, GO-2026-5676 |
+| github.com/yuin/goldmark | v1.4.13 | v1.8.7 | GO-2026-5320 |
+
+Side-effect upgrades from `go mod tidy`: x/mod v0.42.0, x/sync v0.25.0, x/sys v0.50.0, x/text v0.44.0, x/tools v0.52.0 (all scan clean).
+
+### Post-bump full-graph scan (54 modules, OSV.dev)
+
+**1 finding remains: `rsc.io/pdf v0.1.1` — GO-2026-5781** (uncatchable stack-overflow DoS).
+- No fixed version exists (advisory range: introduced 0, no fixed event; v0.1.1 is the only release).
+- `go mod why rsc.io/pdf`: **main module does not need the package** — module-graph-only entry (pulled via golang.org/x/arch), never compiled into the server binary or any test we run.
+- Disposition: **accepted residual risk, not exploitable in this build.** Re-check when x/arch drops the dependency or rsc.io/pdf ships a fix. Do not treat as a merge blocker.
+
+### Verdict
+
+All server-build modules scan clean. Security gate: PASS with the documented non-build residual above.
