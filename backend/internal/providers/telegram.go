@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -26,6 +27,7 @@ type TelegramProvider struct {
 	client         *http.Client
 	config         *TelegramConfig
 	timeout        time.Duration
+	lastTestMu     sync.RWMutex
 	lastTestAt     *time.Time
 	lastTestStatus string
 }
@@ -134,10 +136,18 @@ func (tp *TelegramProvider) Send(ctx context.Context, notification *Notification
 	return fmt.Errorf("failed after 3 retries: %w", lastErr)
 }
 
-// GetStatus returns the current status of the provider
+// GetStatus returns the current status of the provider.
 func (tp *TelegramProvider) GetStatus() *ProviderStatus {
-	ctx, cancel := context.WithTimeout(context.Background(), tp.timeout)
+	return tp.GetStatusWithContext(context.Background())
+}
+
+// GetStatusWithContext probes the provider within the caller's context,
+// further bounded by the provider's configured timeout.
+func (tp *TelegramProvider) GetStatusWithContext(ctx context.Context) *ProviderStatus {
+	ctx, cancel := context.WithTimeout(ctx, tp.timeout)
 	defer cancel()
+
+	lastTestAt, lastTestStatus := tp.testMetadata()
 
 	// Try to get bot info to verify connectivity
 	user, err := tp.bot.GetMeWithContext(ctx, nil)
@@ -146,8 +156,8 @@ func (tp *TelegramProvider) GetStatus() *ProviderStatus {
 			Status:         StatusError,
 			LastUpdated:    time.Now(),
 			ErrorMessage:   fmt.Sprintf("bot connectivity check failed: %v", err),
-			LastTestAt:     tp.lastTestAt,     // T049
-			LastTestStatus: tp.lastTestStatus, // T049
+			LastTestAt:     lastTestAt,     // T049
+			LastTestStatus: lastTestStatus, // T049
 		}
 	}
 
@@ -155,8 +165,8 @@ func (tp *TelegramProvider) GetStatus() *ProviderStatus {
 		Status:         StatusActive,
 		LastUpdated:    time.Now(),
 		ErrorMessage:   fmt.Sprintf("Bot: @%s (%s)", user.Username, user.FirstName),
-		LastTestAt:     tp.lastTestAt,     // T049
-		LastTestStatus: tp.lastTestStatus, // T049
+		LastTestAt:     lastTestAt,     // T049
+		LastTestStatus: lastTestStatus, // T049
 	}
 }
 
@@ -201,16 +211,33 @@ func (tp *TelegramProvider) Test(ctx context.Context) error {
 	err = tp.Send(ctx, testNotification)
 
 	// Update last test metadata (T051)
-	now := time.Now()
-	tp.lastTestAt = &now
-
 	if err != nil {
-		tp.lastTestStatus = "failed"
+		tp.setTestResult(time.Now(), "failed")
 		return fmt.Errorf("test notification failed: %w", err)
 	}
 
-	tp.lastTestStatus = "success"
+	tp.setTestResult(time.Now(), "success")
 	return nil
+}
+
+func (tp *TelegramProvider) testMetadata() (*time.Time, string) {
+	tp.lastTestMu.RLock()
+	defer tp.lastTestMu.RUnlock()
+
+	if tp.lastTestAt == nil {
+		return nil, tp.lastTestStatus
+	}
+
+	lastTestAt := *tp.lastTestAt
+	return &lastTestAt, tp.lastTestStatus
+}
+
+func (tp *TelegramProvider) setTestResult(at time.Time, status string) {
+	tp.lastTestMu.Lock()
+	defer tp.lastTestMu.Unlock()
+
+	tp.lastTestAt = &at
+	tp.lastTestStatus = status
 }
 
 // Close performs cleanup by closing idle HTTP connections.

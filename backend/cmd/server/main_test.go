@@ -143,8 +143,146 @@ func TestRetentionRunnerStopsCleanly(t *testing.T) {
 	waitForGoroutines(t, baseline, 2*time.Second)
 }
 
+func TestStatusRefreshSecondsFromEnv(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  int
+	}{
+		{name: "unset defaults to 30", value: "", want: 30},
+		{name: "explicit value is used", value: "45", want: 45},
+		{name: "lower bound is kept", value: "5", want: 5},
+		{name: "upper bound is kept", value: "300", want: 300},
+		{name: "below lower bound is clamped", value: "4", want: 5},
+		{name: "above upper bound is clamped", value: "301", want: 300},
+		{name: "zero is clamped", value: "0", want: 5},
+		{name: "negative is clamped", value: "-10", want: 5},
+		{name: "invalid value falls back to default", value: "not-a-number", want: 30},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("STATUS_REFRESH_SECONDS", tt.value)
+			if got := statusRefreshSecondsFromEnv(testLogger()); got != tt.want {
+				t.Fatalf("statusRefreshSecondsFromEnv() = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestStatusRefreshRunnerRunsAtStartupAndOnInterval(t *testing.T) {
+	refresher := &fakeStatusRefresher{checked: 3}
+	runner := newStatusRefreshRunner(refresher, 10*time.Millisecond, testLogger())
+	runner.Start()
+	defer runner.Stop()
+
+	waitForStatusRefreshes(t, refresher, 3, 2*time.Second)
+
+	if got := refresher.lastChecked(); got != 3 {
+		t.Fatalf("RefreshAll() checked %d providers, want 3", got)
+	}
+}
+
+func TestStatusRefreshRunnerStopsCleanly(t *testing.T) {
+	baseline := runtime.NumGoroutine()
+
+	refresher := &fakeStatusRefresher{
+		block:   true,
+		started: make(chan struct{}),
+		sawDone: make(chan struct{}),
+	}
+	runner := newStatusRefreshRunner(refresher, time.Hour, testLogger())
+	runner.Start()
+
+	select {
+	case <-refresher.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("startup refresh did not start")
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		runner.Stop()
+		close(stopped)
+	}()
+
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop did not return after shutdown")
+	}
+
+	select {
+	case <-refresher.sawDone:
+	default:
+		t.Fatal("in-flight refresh did not observe context cancellation")
+	}
+
+	waitForGoroutines(t, baseline, 2*time.Second)
+}
+
 func testLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+type fakeStatusRefresher struct {
+	mu        sync.Mutex
+	calls     int
+	checked   int
+	block     bool
+	started   chan struct{}
+	sawDone   chan struct{}
+	startOnce sync.Once
+	doneOnce  sync.Once
+}
+
+func (f *fakeStatusRefresher) RefreshAll(ctx context.Context) (int, error) {
+	f.mu.Lock()
+	f.calls++
+	checked := f.checked
+	f.mu.Unlock()
+
+	f.startOnce.Do(func() {
+		if f.started != nil {
+			close(f.started)
+		}
+	})
+
+	if f.block {
+		<-ctx.Done()
+		f.doneOnce.Do(func() {
+			if f.sawDone != nil {
+				close(f.sawDone)
+			}
+		})
+		return 0, ctx.Err()
+	}
+
+	return checked, nil
+}
+
+func (f *fakeStatusRefresher) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func (f *fakeStatusRefresher) lastChecked() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.checked
+}
+
+func waitForStatusRefreshes(t *testing.T, refresher *fakeStatusRefresher, want int, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if refresher.callCount() >= want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("status refresh calls = %d, want at least %d", refresher.callCount(), want)
 }
 
 type fakeLogCleaner struct {

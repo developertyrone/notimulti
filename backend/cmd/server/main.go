@@ -23,6 +23,10 @@ import (
 const (
 	defaultRetentionDays = 90
 	retentionInterval    = 24 * time.Hour
+
+	defaultStatusRefreshSeconds = 30
+	minStatusRefreshSeconds     = 5
+	maxStatusRefreshSeconds     = 300
 )
 
 func main() {
@@ -156,6 +160,11 @@ func main() {
 
 	logger.Info("Provider registry initialized", "count", registry.Count())
 
+	// Keep the registry's cached provider statuses fresh in the background.
+	statusRefreshSeconds := statusRefreshSecondsFromEnv(logger)
+	registry.SetStatusTTL(time.Duration(statusRefreshSeconds) * time.Second)
+	statusRefresh := startStatusRefresh(registry, statusRefreshSeconds, logger)
+
 	// Start configuration file watcher
 	watcher, err := config.NewWatcher(configDir, registry, logger)
 	if err != nil {
@@ -202,6 +211,9 @@ func main() {
 	if err := watcher.Stop(); err != nil {
 		logger.Error("Error stopping watcher", "error", err)
 	}
+
+	// Stop background provider status refresh
+	statusRefresh.Stop()
 
 	// Stop retention cleanup
 	if retention != nil {
@@ -335,6 +347,121 @@ func retentionDaysFromEnv(logger *slog.Logger) int {
 	}
 
 	return days
+}
+
+// statusRefresher is the slice of the provider registry the refresh loop
+// needs.
+type statusRefresher interface {
+	RefreshAll(ctx context.Context) (int, error)
+}
+
+// statusRefreshRunner refreshes cached provider statuses on a fixed interval.
+type statusRefreshRunner struct {
+	refresher statusRefresher
+	interval  time.Duration
+	logger    *slog.Logger
+	ctx       context.Context
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+}
+
+func newStatusRefreshRunner(refresher statusRefresher, interval time.Duration, logger *slog.Logger) *statusRefreshRunner {
+	if interval <= 0 {
+		interval = providers.DefaultStatusTTL
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	return &statusRefreshRunner{
+		refresher: refresher,
+		interval:  interval,
+		logger:    logger,
+		ctx:       ctx,
+		cancel:    cancel,
+	}
+}
+
+// startStatusRefresh logs the refresh cadence and starts the loop.
+func startStatusRefresh(refresher statusRefresher, seconds int, logger *slog.Logger) *statusRefreshRunner {
+	logger.Info("Provider status refresh enabled", "status_refresh_seconds", seconds)
+
+	runner := newStatusRefreshRunner(refresher, time.Duration(seconds)*time.Second, logger)
+	runner.Start()
+	return runner
+}
+
+func (r *statusRefreshRunner) Start() {
+	r.wg.Add(1)
+	go r.run()
+}
+
+func (r *statusRefreshRunner) run() {
+	defer r.wg.Done()
+
+	// Refresh once at startup so the cache is warm before the first polls.
+	r.refresh()
+
+	ticker := time.NewTicker(r.interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-ticker.C:
+			r.refresh()
+		}
+	}
+}
+
+func (r *statusRefreshRunner) refresh() {
+	checked, err := r.refresher.RefreshAll(r.ctx)
+	if err != nil {
+		if r.ctx.Err() != nil {
+			return // shutdown cancelled an in-flight refresh
+		}
+		r.logger.Error("Provider status refresh failed", "error", err)
+		return
+	}
+
+	r.logger.Debug("Provider status refresh completed", "providers_checked", checked)
+}
+
+// Stop cancels the refresh loop and waits for it to exit.
+func (r *statusRefreshRunner) Stop() {
+	r.cancel()
+	r.wg.Wait()
+}
+
+// statusRefreshSecondsFromEnv reads STATUS_REFRESH_SECONDS, defaulting to 30
+// when unset or invalid and clamping out-of-range values to 5..300.
+func statusRefreshSecondsFromEnv(logger *slog.Logger) int {
+	raw := os.Getenv("STATUS_REFRESH_SECONDS")
+	if raw == "" {
+		return defaultStatusRefreshSeconds
+	}
+
+	seconds, err := strconv.Atoi(raw)
+	if err != nil {
+		logger.Warn("Invalid STATUS_REFRESH_SECONDS; using default",
+			"value", raw,
+			"default", defaultStatusRefreshSeconds)
+		return defaultStatusRefreshSeconds
+	}
+
+	if seconds < minStatusRefreshSeconds {
+		logger.Warn("STATUS_REFRESH_SECONDS below minimum; clamping",
+			"value", seconds,
+			"minimum", minStatusRefreshSeconds)
+		return minStatusRefreshSeconds
+	}
+	if seconds > maxStatusRefreshSeconds {
+		logger.Warn("STATUS_REFRESH_SECONDS above maximum; clamping",
+			"value", seconds,
+			"maximum", maxStatusRefreshSeconds)
+		return maxStatusRefreshSeconds
+	}
+
+	return seconds
 }
 
 // Helper functions to parse type-specific configs
