@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/developertyrone/notimulti/internal/api"
 	"github.com/developertyrone/notimulti/internal/providers"
@@ -44,6 +45,8 @@ func TestGetProvidersContract(t *testing.T) {
 
 	mustRegisterProvider(registry, mockProvider1)
 	mustRegisterProvider(registry, mockProvider2)
+	seedCachedStatus(t, registry, mockProvider1)
+	seedCachedStatus(t, registry, mockProvider2)
 
 	// Create router
 	router := gin.New()
@@ -87,7 +90,7 @@ func TestGetProvidersContract(t *testing.T) {
 	if len(providersList) > 0 {
 		provider := providersList[0].(map[string]interface{})
 
-		requiredFields := []string{"id", "type", "status", "last_updated"}
+		requiredFields := []string{"id", "type", "status", "last_updated", "status_checked_at"}
 		for _, field := range requiredFields {
 			if _, ok := provider[field]; !ok {
 				t.Errorf("Provider should have '%s' field", field)
@@ -144,6 +147,7 @@ func TestGetProviderByIDContract(t *testing.T) {
 	}
 
 	mustRegisterProvider(registry, mockProvider)
+	seedCachedStatus(t, registry, mockProvider)
 
 	// Create router
 	router := gin.New()
@@ -165,7 +169,7 @@ func TestGetProviderByIDContract(t *testing.T) {
 		}
 
 		// Check required fields
-		requiredFields := []string{"id", "type", "status", "last_updated", "config_checksum"}
+		requiredFields := []string{"id", "type", "status", "last_updated", "config_checksum", "status_checked_at"}
 		for _, field := range requiredFields {
 			if _, ok := response[field]; !ok {
 				t.Errorf("Response should have '%s' field", field)
@@ -226,6 +230,7 @@ func TestGetProviderWithErrorStatus(t *testing.T) {
 	}
 
 	mustRegisterProvider(registry, mockProvider)
+	seedCachedStatus(t, registry, mockProvider)
 
 	// Create router
 	router := gin.New()
@@ -253,5 +258,13 @@ func TestGetProviderWithErrorStatus(t *testing.T) {
 
 	if response["error_message"] != "SMTP connection failed" {
 		t.Errorf("Expected error_message 'SMTP connection failed', got %v", response["error_message"])
+	}
+}
+
+// seedCachedStatus mirrors the background refresh storing a probe result.
+func seedCachedStatus(t *testing.T, registry *providers.Registry, provider providers.Provider) {
+	t.Helper()
+	if err := registry.UpdateCachedStatus(provider.GetID(), provider.GetStatus(), time.Now()); err != nil {
+		t.Fatalf("failed to seed cached status for %s: %v", provider.GetID(), err)
 	}
 }

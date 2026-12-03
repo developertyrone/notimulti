@@ -241,6 +241,13 @@ func TestHandleTestProvider(t *testing.T) {
 		if err := registry.Register(mock); err != nil {
 			t.Fatalf("failed to register provider: %v", err)
 		}
+		// Cache the test metadata the handler reads for rate limiting.
+		if err := registry.UpdateCachedStatus("limited", &providers.ProviderStatus{
+			Status:     providers.StatusActive,
+			LastTestAt: &now,
+		}, now); err != nil {
+			t.Fatalf("failed to seed cached status: %v", err)
+		}
 
 		handler := api.HandleTestProvider(registry, nil)
 
