@@ -5,6 +5,22 @@ All notable changes to the Centralized Notification Server will be documented in
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Build version canary**: `GET /api/v1/health` now reports the version injected at build time with `-ldflags "-X main.Version=..."`. The default build reports `dev`; the Docker build accepts `--build-arg VERSION=...`, and the release workflow passes the detected git tag.
+- **Notification log retention enforcement**: `LOG_RETENTION_DAYS` (default 90) now prunes old logs at startup and once per day, deleting in batches. `0` or a negative value disables cleanup.
+- **Background provider status refresh**: `STATUS_REFRESH_SECONDS` (default 30, clamped to 5–300) controls the registry refresh loop, and provider responses expose the additive `status_checked_at` timestamp.
+
+### Changed
+- `GET /api/v1/providers` and `GET /api/v1/providers/:id` now serve cached provider status instead of performing live probes per request, so dashboard polling no longer blocks on Telegram or SMTP round-trips.
+- Telegram sends use `github.com/PaulSonOfLars/gotgbot/v2` with context-aware requests and real HTTP timeouts.
+- Email sends use `github.com/wneessen/go-mail` with `DialAndSendWithContext`, so the configured timeout bounds dial, TLS, AUTH, and send.
+- The build now requires Go 1.26.10 (the minimum declared by go-mail); the Docker builder uses `golang:1.26-alpine`.
+
+### Security
+- Upgraded `golang.org/x/crypto` to v0.59.0, `golang.org/x/net` to v0.63.0 and `github.com/quic-go/quic-go` to v0.66.0, and cleared the `github.com/yuin/goldmark` advisory (the module is no longer in the module graph), removing the previously recorded OSV advisories. One accepted residual remains: `rsc.io/pdf` v0.1.1 (GO-2026-5781) is module-graph-only and is not compiled into the server — see `docs/DEPENDENCY_AUDIT.md`.
+
 ## [2.0.0] - 2025-11-08
 
 ### Added - Phase 2: Enhanced Deployment & Operations
