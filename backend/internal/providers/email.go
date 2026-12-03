@@ -2,18 +2,32 @@ package providers
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/textproto"
+	"strings"
+	"syscall"
 	"time"
 
-	"gopkg.in/gomail.v2"
+	"github.com/wneessen/go-mail"
+)
+
+const (
+	// emailDefaultTimeout matches gomail's historical 10s dial timeout; it now
+	// bounds the whole send (dial, TLS, AUTH and DATA).
+	emailDefaultTimeout = 10 * time.Second
+	emailMaxAttempts    = 3
+	emailTLSPort        = 465
 )
 
 // EmailProvider implements the Provider interface for SMTP email
 type EmailProvider struct {
 	id             string
 	config         *EmailConfig
-	dailer         *gomail.Dialer
+	client         *mail.Client
+	timeout        time.Duration
 	lastTestAt     *time.Time
 	lastTestStatus string
 }
@@ -36,16 +50,17 @@ func NewEmailProvider(id string, config *EmailConfig) (*EmailProvider, error) {
 		return nil, fmt.Errorf("from address is required")
 	}
 
-	dialer := gomail.NewDialer(config.Host, config.Port, config.Username, config.Password)
-
-	if config.UseTLS {
-		dialer.TLSConfig = nil // Use system's root CAs
+	timeout := emailRequestTimeout(config)
+	client, err := newEmailClient(config, timeout)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create SMTP client: %w", err)
 	}
 
 	return &EmailProvider{
-		id:     id,
-		config: config,
-		dailer: dialer,
+		id:      id,
+		config:  config,
+		client:  client,
+		timeout: timeout,
 	}, nil
 }
 
@@ -64,33 +79,47 @@ func (ep *EmailProvider) Send(ctx context.Context, notification *Notification) e
 		return fmt.Errorf("invalid email format: %s", notification.Recipient)
 	}
 
-	message := gomail.NewMessage()
-	message.SetHeader("From", ep.config.From)
-	message.SetHeader("To", notification.Recipient)
-
-	if notification.Subject != "" {
-		message.SetHeader("Subject", notification.Subject)
-	} else {
-		message.SetHeader("Subject", "Notification")
+	message := mail.NewMsg()
+	if err := message.From(ep.config.From); err != nil {
+		return fmt.Errorf("invalid from address: %w", err)
+	}
+	if err := message.To(notification.Recipient); err != nil {
+		return fmt.Errorf("invalid recipient address: %w", err)
 	}
 
-	message.SetBody("text/plain", notification.Message)
+	if notification.Subject != "" {
+		message.Subject(notification.Subject)
+	} else {
+		message.Subject("Notification")
+	}
 
-	// Retry logic with exponential backoff
-	backoffMs := []int{1000, 2000, 4000} // 1s, 2s, 4s
+	message.SetBodyString(mail.TypeTextPlain, notification.Message)
+
+	// Bound the whole send (attempts and backoff) by the configured timeout.
+	// DialAndSendWithContext uses this deadline for the dial/TLS/AUTH phases;
+	// the client's connection timeout (the same value) bounds DATA.
+	sendCtx, cancel := context.WithTimeout(ctx, ep.timeout)
+	defer cancel()
+
+	// Retry logic with exponential backoff: 1s, 2s (the 4s slot is kept for
+	// the documented 1s/2s/4s schedule but is not reached with three attempts).
+	backoff := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
 	var lastErr error
 
-	for attempt := 0; attempt < 3; attempt++ {
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("context cancelled: %w", ctx.Err())
-		default:
+	for attempt := 0; attempt < emailMaxAttempts; attempt++ {
+		if err := sendCtx.Err(); err != nil {
+			return fmt.Errorf("context cancelled: %w", err)
 		}
 
-		// Send with timeout
-		err := ep.dailer.DialAndSend(message)
+		err := ep.client.DialAndSendWithContext(sendCtx, message)
 		if err == nil {
 			return nil
+		}
+
+		// When the bounded send hits its deadline, surface the context error
+		// (rather than go-mail's generic i/o timeout) so callers can detect it.
+		if ctxErr := sendCtx.Err(); ctxErr != nil {
+			return fmt.Errorf("send timed out: %w", ctxErr)
 		}
 
 		lastErr = err
@@ -101,12 +130,13 @@ func (ep *EmailProvider) Send(ctx context.Context, notification *Notification) e
 		}
 
 		// Sleep with exponential backoff if not the last attempt
-		if attempt < 2 {
-			backoff := time.Duration(backoffMs[attempt]) * time.Millisecond
+		if attempt < emailMaxAttempts-1 {
+			timer := time.NewTimer(backoff[attempt])
 			select {
-			case <-time.After(backoff):
-			case <-ctx.Done():
-				return fmt.Errorf("context cancelled during retry: %w", ctx.Err())
+			case <-timer.C:
+			case <-sendCtx.Done():
+				timer.Stop()
+				return fmt.Errorf("context cancelled during retry: %w", sendCtx.Err())
 			}
 		}
 	}
@@ -116,19 +146,22 @@ func (ep *EmailProvider) Send(ctx context.Context, notification *Notification) e
 
 // GetStatus returns the current status of the provider
 func (ep *EmailProvider) GetStatus() *ProviderStatus {
-	// Try to connect to verify configuration
-	conn, err := ep.dailer.Dial()
+	ctx, cancel := context.WithTimeout(context.Background(), ep.timeout)
+	defer cancel()
+
+	// Use a dedicated client: DialWithContext keeps connection state on the
+	// Client, and the shared send client must stay usable concurrently.
+	client, err := newEmailClient(ep.config, ep.timeout)
 	if err != nil {
-		return &ProviderStatus{
-			Status:         StatusError,
-			LastUpdated:    time.Now(),
-			ErrorMessage:   fmt.Sprintf("SMTP connectivity check failed: %v", err),
-			LastTestAt:     ep.lastTestAt,     // T049
-			LastTestStatus: ep.lastTestStatus, // T049
-		}
+		return ep.statusError(fmt.Errorf("SMTP connectivity check failed: %w", err))
+	}
+
+	// Try to connect to verify configuration
+	if err := client.DialWithContext(ctx); err != nil {
+		return ep.statusError(fmt.Errorf("SMTP connectivity check failed: %w", err))
 	}
 	defer func() {
-		if closeErr := conn.Close(); closeErr != nil {
+		if closeErr := client.Close(); closeErr != nil {
 			fmt.Printf("warning: failed to close SMTP connection for provider %s: %v\n", ep.id, closeErr)
 		}
 	}()
@@ -137,6 +170,16 @@ func (ep *EmailProvider) GetStatus() *ProviderStatus {
 		Status:         StatusActive,
 		LastUpdated:    time.Now(),
 		ErrorMessage:   fmt.Sprintf("SMTP: %s:%d", ep.config.Host, ep.config.Port),
+		LastTestAt:     ep.lastTestAt,     // T049
+		LastTestStatus: ep.lastTestStatus, // T049
+	}
+}
+
+func (ep *EmailProvider) statusError(err error) *ProviderStatus {
+	return &ProviderStatus{
+		Status:         StatusError,
+		LastUpdated:    time.Now(),
+		ErrorMessage:   err.Error(),
 		LastTestAt:     ep.lastTestAt,     // T049
 		LastTestStatus: ep.lastTestStatus, // T049
 	}
@@ -208,6 +251,49 @@ func (ep *EmailProvider) Close() error {
 	return nil
 }
 
+// newEmailClient builds a go-mail client with the provider's TLS policy.
+//
+// Decision D5: use_tls=true maps to mandatory STARTTLS, use_tls=false to
+// opportunistic STARTTLS (gomail's effective behaviour). Port 465 keeps
+// gomail's implicit-TLS behaviour, since a plaintext STARTTLS dial there
+// would break every existing 465 config.
+func newEmailClient(config *EmailConfig, timeout time.Duration) (*mail.Client, error) {
+	// WithTLSPolicy rather than WithTLSPortPolicy: the latter rewrites the port
+	// to 587 and adds a port-25 fallback when the client is still on the
+	// default port, but we always dial the operator's configured port.
+	options := []mail.Option{
+		mail.WithPort(config.Port),
+		mail.WithTimeout(timeout),
+	}
+
+	switch {
+	case config.Port == emailTLSPort:
+		options = append(options, mail.WithSSL())
+	case config.UseTLS:
+		options = append(options, mail.WithTLSPolicy(mail.TLSMandatory))
+	default:
+		options = append(options, mail.WithTLSPolicy(mail.TLSOpportunistic))
+	}
+
+	if config.Username != "" {
+		options = append(options,
+			mail.WithUsername(config.Username),
+			mail.WithPassword(config.Password),
+			mail.WithSMTPAuth(mail.SMTPAuthAutoDiscover),
+		)
+	}
+
+	return mail.NewClient(config.Host, options...)
+}
+
+// emailRequestTimeout returns the configured timeout, defaulting to 10s.
+func emailRequestTimeout(config *EmailConfig) time.Duration {
+	if config.TimeoutSeconds > 0 {
+		return time.Duration(config.TimeoutSeconds) * time.Second
+	}
+	return emailDefaultTimeout
+}
+
 // Helper function to validate email format
 func isValidEmail(email string) bool {
 	// Basic email validation
@@ -259,35 +345,54 @@ func isRetryableEmailError(err error) bool {
 		return false
 	}
 
-	errStr := err.Error()
+	// A cancelled or expired context is terminal; retrying cannot help.
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
 
-	// Network errors are typically retryable
-	if _, ok := err.(net.Error); ok {
+	// SMTP command failures carry the server status code: 4xx transient
+	// failures are retryable, 5xx permanent failures (including auth
+	// rejections) are not.
+	var sendErr *mail.SendError
+	if errors.As(err, &sendErr) {
+		switch code := sendErr.ErrorCode(); {
+		case code >= 400 && code < 500:
+			return true
+		case code >= 500:
+			return false
+		}
+	}
+
+	var smtpErr *textproto.Error
+	if errors.As(err, &smtpErr) {
+		return smtpErr.Code >= 400 && smtpErr.Code < 500
+	}
+
+	// Network failures are transient.
+	var netErr net.Error
+	if errors.As(err, &netErr) {
 		return true
 	}
 
-	// Check for SMTP transient failures
-	retryableErrors := []string{
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+
+	// Fall back to text matching for errors that escape the typed checks.
+	errText := strings.ToLower(err.Error())
+	for _, fragment := range []string{
 		"timeout",
 		"connection refused",
 		"connection reset",
 		"temporary failure",
 		"service unavailable",
 		"try again later",
-	}
-
-	for _, retryable := range retryableErrors {
-		if len(errStr) >= len(retryable) {
-			match := true
-			for i := 0; i < len(retryable); i++ {
-				if errStr[i] != retryable[i] {
-					match = false
-					break
-				}
-			}
-			if match {
-				return true
-			}
+		"eof",
+	} {
+		if strings.Contains(errText, fragment) {
+			return true
 		}
 	}
 
