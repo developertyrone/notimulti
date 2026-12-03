@@ -4,6 +4,24 @@ Choices made while implementing specs where the brief was silent or where the
 library's real API forced a deviation. External behaviour is preserved unless a
 decision says otherwise.
 
+## Ticket #26 — Notification log retention
+
+- **Invalid `LOG_RETENTION_DAYS` falls back to 90 with a WARN log.** The brief
+  defines the default and disabled modes but not malformed input. Falling back
+  to the documented default preserves the server's safe behaviour (old logs are
+  still pruned) instead of silently disabling retention or refusing to start.
+- **Deletes run in 5000-row batches.** A batch is a standalone autocommit
+  `DELETE`, so the single-connection SQLite writer pool is released between
+  batches instead of being held for one large delete. The loop stops when a
+  batch deletes fewer than 5000 rows.
+- **A non-positive retention period also short-circuits in the repository.**
+  The runner is not started for ≤0, and `CleanupOldLogs` independently returns
+  `(0, nil)` so any future caller cannot delete with a disabled policy.
+- **The startup cleanup runs inside the runner goroutine immediately after
+  `InitDB`**, matching the watcher's Start/Stop ctx+WaitGroup pattern and
+  keeping startup non-blocking. Shutdown cancels in-flight batches via
+  `ExecContext`.
+
 ## Ticket #24 — Email provider on go-mail v0.8.2
 
 - **Port 465 keeps implicit TLS.** D5 maps `use_tls` to STARTTLS policies, but

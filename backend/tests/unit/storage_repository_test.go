@@ -1,6 +1,7 @@
 package unit
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -57,7 +58,7 @@ func TestRepositoryGetNotificationByIDAndCleanup(t *testing.T) {
 		t.Fatalf("expected IsTest flag to persist")
 	}
 
-	if err := repo.CleanupOldLogs(1); err != nil {
+	if _, err := repo.CleanupOldLogs(context.Background(), 1); err != nil {
 		t.Fatalf("CleanupOldLogs failed: %v", err)
 	}
 
