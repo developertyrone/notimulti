@@ -94,7 +94,7 @@ Scanner: OSV.dev `POST /v1/query` (package name + selected version, ecosystem Go
 
 ### Module graph change caused by the pin
 
-go-mail v0.8.2 declares `go 1.26.10` in its own `go.mod`, so `go get`/`go mod tidy` raised this module's `go` directive from `1.24` to `1.26.10` and dropped the now-redundant `toolchain go1.24.10` line. Builders therefore need a Go toolchain of at least 1.26.10; `golang:1.23-alpine` already relied on `GOTOOLCHAIN=auto` for the previous 1.24.10 toolchain line, so no build-file behaviour changes beyond the toolchain version it downloads. This bump also upgraded the `golang.org/x/*` family: `x/crypto` 0.40.0→0.58.0, `x/net` 0.42.0→0.60.0, `x/mod` 0.25.0→0.41.0, `x/sync` 0.16.0→0.24.0, `x/sys` 0.35.0→0.49.0, `x/text` 0.27.0→0.43.0, `x/tools` 0.34.0→0.51.0.
+go-mail v0.8.2 declares `go 1.26.10` in its own `go.mod`, so `go get`/`go mod tidy` raised this module's `go` directive from `1.24` to `1.26.10` and dropped the now-redundant `toolchain go1.24.10` line. Builders therefore need a Go toolchain of at least 1.26.10. The Docker backend builder moves from `golang:1.23-alpine` to `golang:1.26-alpine`: official Go images set `GOTOOLCHAIN=local` (docker-library/golang `Dockerfile-linux.template`), so they cannot auto-download the newer toolchain. This bump also upgraded the `golang.org/x/*` family: `x/crypto` 0.40.0→0.58.0, `x/net` 0.42.0→0.60.0, `x/mod` 0.25.0→0.41.0, `x/sync` 0.16.0→0.24.0, `x/sys` 0.35.0→0.49.0, `x/text` 0.27.0→0.43.0, `x/tools` 0.34.0→0.51.0.
 
 ### Delta vs the ticket #23 scan
 

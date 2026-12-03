@@ -34,5 +34,8 @@ decision says otherwise.
 - **The module's `go` directive is now 1.26.10.** go-mail v0.8.2 declares
   `go 1.26.10`, and `go mod tidy` requires the main module to be at least that.
   The old `toolchain go1.24.10` line is gone; builders need Go >= 1.26.10 (the
-  local toolchain is 1.27.4). This also upgraded the `golang.org/x/*` family and
-  cleared 54 pre-existing OSV advisories (see `docs/DEPENDENCY_AUDIT.md`).
+  local toolchain is 1.27.4). The Docker builder moves from `golang:1.23-alpine`
+  to `golang:1.26-alpine` because official Go images set `GOTOOLCHAIN=local`,
+  so they cannot auto-download the newer toolchain. This also upgraded the
+  `golang.org/x/*` family and cleared 54 pre-existing OSV advisories (see
+  `docs/DEPENDENCY_AUDIT.md`).
