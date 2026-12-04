@@ -10,9 +10,11 @@ import (
 	"github.com/developertyrone/notimulti/internal/providers"
 )
 
+const testVersion = "contract-test"
+
 func TestHealthEndpoint(t *testing.T) {
 	registry := providers.NewRegistry()
-	router := api.SetupRouter(registry, nil, nil)
+	router := api.SetupRouter(registry, nil, nil, testVersion)
 	ts := httptest.NewServer(router)
 	defer ts.Close()
 
@@ -33,7 +35,7 @@ func TestHealthEndpoint(t *testing.T) {
 
 func TestHealthCheckJSONStructure(t *testing.T) {
 	registry := providers.NewRegistry()
-	router := api.SetupRouter(registry, nil, nil)
+	router := api.SetupRouter(registry, nil, nil, testVersion)
 	ts := httptest.NewServer(router)
 	defer ts.Close()
 
@@ -65,9 +67,9 @@ func TestHealthCheckJSONStructure(t *testing.T) {
 		t.Errorf("Expected status 'ok', got %v", response["status"])
 	}
 
-	// Verify version exists and is a string
-	if _, ok := response["version"].(string); !ok {
-		t.Errorf("Expected version to be a string, got %T", response["version"])
+	// Verify version is the value supplied to the router
+	if version, ok := response["version"].(string); !ok || version != testVersion {
+		t.Errorf("Expected version %q, got %v", testVersion, response["version"])
 	}
 
 	// Verify timestamp exists and is a string

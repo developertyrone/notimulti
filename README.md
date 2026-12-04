@@ -2,7 +2,7 @@
 
 > A simple, lightweight notification server that routes messages through multiple provider channels (Telegram, Email) via REST API.
 
-[![Go Version](https://img.shields.io/badge/Go-1.21+-00ADD8?style=flat&logo=go)](https://go.dev/)
+[![Go Version](https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat&logo=go)](https://go.dev/)
 [![Vue Version](https://img.shields.io/badge/Vue-3.3+-4FC08D?style=flat&logo=vue.js)](https://vuejs.org/)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -51,7 +51,7 @@ open http://localhost:8080
 
 ### Prerequisites
 
-- Go 1.21+
+- Go 1.26+
 - Node.js 18+
 - SQLite 3
 
@@ -128,7 +128,7 @@ curl -X POST http://localhost:8080/api/v1/notifications \
 ### ✅ User Story 3: View Current Configuration
 - 🎨 **Web dashboard** for monitoring provider status
 - 🔒 **Sensitive data masking** (tokens, passwords)
-- 📊 **Real-time status** (auto-refresh every 30s)
+- 📊 **Cached provider status** refreshed in the background (every 30s by default), so dashboard polling never triggers live probes
 - 📱 **Mobile-responsive** UI with Tailwind CSS
 
 ## 🏗️ Architecture
@@ -160,10 +160,10 @@ curl -X POST http://localhost:8080/api/v1/notifications \
 ### Technology Stack
 
 **Backend:**
-- Go 1.21+ with Gin web framework
+- Go 1.26+ with Gin web framework
 - fsnotify for file watching
-- go-telegram-bot-api for Telegram integration
-- gomail for SMTP email
+- gotgbot/v2 for context-aware Telegram integration
+- go-mail for context-aware SMTP email
 - SQLite 3 for persistence
 
 **Frontend:**
@@ -184,10 +184,12 @@ GET /api/v1/health
 ```json
 {
   "status": "ok",
-  "version": "1.0.0",
+  "version": "dev",
   "timestamp": "2025-11-06T10:30:00Z"
 }
 ```
+
+`version` is the build version injected at build time (`-X main.Version=...`). Local builds report `dev`; release images report their git tag.
 
 #### Send Notification
 ```http
@@ -304,13 +306,21 @@ Create JSON files in `backend/configs/` directory:
 
 Create `backend/.env` from `.env.example`:
 
-```bash
-LOG_LEVEL=INFO          # DEBUG, INFO, WARN, ERROR
-LOG_FORMAT=json         # json, text
-CONFIG_DIR=./configs    # Path to provider configs
-DB_PATH=./notimulti.db  # SQLite database path
-SERVER_PORT=8080        # HTTP server port
-```
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `PORT` | `8080` | HTTP port for the API and UI |
+| `LOG_LEVEL` | `INFO` | Log level: `DEBUG`, `INFO`, `WARN`, `ERROR` |
+| `LOG_FORMAT` | `json` | Log format: `json` or `text` |
+| `CONFIG_DIR` | `./configs` (container: `/app/configs`) | Provider configuration directory |
+| `DB_PATH` | `./notimulti.db` (container: `/app/data/notifications.db`) | SQLite database file |
+| `STATUS_REFRESH_SECONDS` | `30` | Seconds between background provider status checks; clamped to the 5–300 range |
+| `LOG_RETENTION_DAYS` | `90` | Days to keep notification logs; `0` or a negative value disables cleanup |
+
+Provider status is cached in the registry and refreshed in the background every
+`STATUS_REFRESH_SECONDS` (default 30). `GET /api/v1/providers` and the dashboard
+read that cache, so polling no longer triggers live Telegram or SMTP probes; the
+test button updates the cached status immediately. Retention cleanup runs at
+startup and then daily.
 
 ## 🧪 Testing
 
@@ -353,8 +363,8 @@ go test ./tests/unit/... -v
 **Recommended for production use.** The server is packaged as a single container with embedded frontend.
 
 ```bash
-# Build the Docker image
-docker build -t notimulti:latest .
+# Build the Docker image (VERSION is reported by /api/v1/health)
+docker build --build-arg VERSION=1.2.3 -t notimulti:1.2.3 .
 
 # Run with Docker Compose
 docker-compose -f deploy/docker-compose.yml up -d
@@ -486,7 +496,7 @@ Environment="LOG_LEVEL=INFO"
 Environment="LOG_FORMAT=json"
 Environment="CONFIG_DIR=/etc/notimulti/configs"
 Environment="DB_PATH=/var/lib/notimulti/notifications.db"
-Environment="SERVER_PORT=8080"
+Environment="PORT=8080"
 
 # Security
 NoNewPrivileges=true

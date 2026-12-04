@@ -29,12 +29,16 @@ COPY backend/ ./
 # Copy built frontend from previous stage (Vite outDir is /app/backend/cmd/server/dist)
 COPY --from=frontend-builder /app/backend/cmd/server/dist ./cmd/server/dist
 
+# Version reported by GET /api/v1/health; override with --build-arg VERSION=v1.2.3
+ARG VERSION=dev
+
 # Build backend with optimizations (T072)
 # -ldflags="-s -w" strips debug info and symbol table (reduces size ~30%)
+# -X main.Version injects the version reported by the health endpoint
 RUN --mount=type=cache,target=/go/pkg/mod,id=gomodcache \
     --mount=type=cache,target=/root/.cache/go-build,id=gobuildcache \
     CGO_ENABLED=1 GOOS=linux go build \
-    -ldflags="-s -w" \
+    -ldflags="-s -w -X main.Version=${VERSION}" \
     -o server \
     ./cmd/server
 

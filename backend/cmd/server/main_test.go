@@ -13,6 +13,12 @@ import (
 	"time"
 )
 
+func TestVersionDefaultsToDev(t *testing.T) {
+	if Version != "dev" {
+		t.Fatalf("Version = %q, want %q", Version, "dev")
+	}
+}
+
 func TestRetentionDaysFromEnv(t *testing.T) {
 	tests := []struct {
 		name  string

@@ -40,7 +40,8 @@ paths:
                     example: "ok"
                   version:
                     type: string
-                    example: "2.0.0"
+                    description: Build version injected at build time; defaults to "dev"
+                    example: "dev"
                   timestamp:
                     type: string
                     format: date-time

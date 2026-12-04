@@ -13,8 +13,9 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// SetupRouter initializes and configures the Gin router
-func SetupRouter(registry *providers.Registry, logger *storage.NotificationLogger, repo *storage.Repository) *gin.Engine {
+// SetupRouter initializes and configures the Gin router. version is reported by
+// the health endpoint and is set at build time.
+func SetupRouter(registry *providers.Registry, logger *storage.NotificationLogger, repo *storage.Repository, version string) *gin.Engine {
 	// Set Gin to release mode for production
 	gin.SetMode(gin.ReleaseMode)
 
@@ -42,7 +43,7 @@ func SetupRouter(registry *providers.Registry, logger *storage.NotificationLogge
 		v1.GET("/openapi.yaml", HandleOpenAPISpec())
 
 		// Health check
-		v1.GET("/health", HandleHealthCheck())
+		v1.GET("/health", HandleHealthCheck(version))
 		v1.GET("/ready", HandleReadinessCheck(registry, repo))
 
 		// Provider endpoints

@@ -86,7 +86,7 @@ This will:
 curl http://localhost:8080/api/v1/health
 
 # Expected output:
-# {"status":"ok","version":"2.0.0","timestamp":"2025-11-06T10:30:00Z"}
+# {"status":"ok","version":"dev","timestamp":"2025-11-06T10:30:00Z"}
 
 # List providers
 curl http://localhost:8080/api/v1/providers
@@ -195,7 +195,18 @@ services:
 | `LOG_LEVEL` | info | Log level (debug, info, warn, error) |
 | `CONFIG_DIR` | /app/configs | Provider configuration directory |
 | `DB_PATH` | /app/data/notifications.db | SQLite database file path |
-| `LOG_RETENTION_DAYS` | 90 | Days to keep notification logs |
+| `STATUS_REFRESH_SECONDS` | 30 | Seconds between background provider status checks; clamped to the 5–300 range |
+| `LOG_RETENTION_DAYS` | 90 | Days to keep notification logs; `0` or a negative value disables cleanup |
+
+Provider status is cached and refreshed in the background by the server. The
+dashboard and `GET /api/v1/providers` read the cached status, so UI polling no
+longer triggers live Telegram or SMTP probes. The "Test" button refreshes the
+cached status immediately.
+
+The `version` field in `/api/v1/health` is injected at build time. Images built
+locally with the default Dockerfile report `dev`; images built by the release
+workflow report their git tag. Override it with
+`docker build --build-arg VERSION=1.2.3 ...`.
 
 ## Directory Structure
 
@@ -270,16 +281,12 @@ docker-compose start notimulti
 
 ### Clean Old Logs
 
-The server automatically cleans logs older than retention period (default 90 days) on startup. To manually trigger:
+The server automatically deletes notification logs older than `LOG_RETENTION_DAYS`
+(default 90 days) at startup and then once per day. There is no manual cleanup
+command; restart the container to trigger the startup pass, or set
+`LOG_RETENTION_DAYS=0` to disable retention:
 
 ```bash
-# Connect to running container
-docker-compose exec notimulti sh
-
-# Run manual cleanup (if implemented as CLI command)
-./server cleanup-logs --days 30
-
-# Or restart container to trigger startup cleanup
 docker-compose restart notimulti
 ```
 
