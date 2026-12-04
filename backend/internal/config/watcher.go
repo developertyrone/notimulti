@@ -10,22 +10,29 @@ import (
 	"sync"
 	"time"
 
+	"github.com/developertyrone/notimulti/internal/auth"
 	"github.com/developertyrone/notimulti/internal/providers"
 	"github.com/fsnotify/fsnotify"
 )
 
+// KeyReloader reloads API keys after the key file changes.
+type KeyReloader interface {
+	Reload() error
+}
+
 // Watcher watches configuration directory for changes
 type Watcher struct {
-	configDir string
-	registry  *providers.Registry
-	loader    *Loader
-	factory   *providers.Factory
-	watcher   *fsnotify.Watcher
-	logger    *slog.Logger
-	debouncer *debouncer
-	ctx       context.Context
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
+	configDir   string
+	registry    *providers.Registry
+	loader      *Loader
+	factory     *providers.Factory
+	watcher     *fsnotify.Watcher
+	logger      *slog.Logger
+	debouncer   *debouncer
+	keyReloader KeyReloader
+	ctx         context.Context
+	cancel      context.CancelFunc
+	wg          sync.WaitGroup
 }
 
 // debouncer handles debouncing of rapid file writes
@@ -78,6 +85,12 @@ func NewWatcher(configDir string, registry *providers.Registry, logger *slog.Log
 	w.logger.Info("Configuration watcher initialized", "directory", configDir)
 
 	return w, nil
+}
+
+// SetKeyReloader configures the store reloaded when api-keys.json changes.
+// It must be called before Start.
+func (w *Watcher) SetKeyReloader(reloader KeyReloader) {
+	w.keyReloader = reloader
 }
 
 // Start begins watching for configuration changes
@@ -148,6 +161,13 @@ func (d *debouncer) debounce(path string) {
 
 // handleFileChange processes a file change after debouncing
 func (w *Watcher) handleFileChange(path string) {
+	// The key file lives in the same watched directory but is not a provider
+	// config; reload the key store instead of the provider registry.
+	if auth.IsKeyFile(path) {
+		w.handleKeyFileChange(path)
+		return
+	}
+
 	filename := filepath.Base(path)
 	configID := strings.TrimSuffix(filename, ".json")
 
@@ -163,6 +183,23 @@ func (w *Watcher) handleFileChange(path string) {
 
 	// File exists, so it's either CREATE or WRITE
 	w.handleCreateOrWrite(path, configID)
+}
+
+// handleKeyFileChange reloads API keys. Reload keeps the last known-good set
+// and logs the cause when the file is malformed.
+func (w *Watcher) handleKeyFileChange(path string) {
+	if w.keyReloader == nil {
+		w.logger.Debug("API key file changed but no key reloader is configured",
+			"file", filepath.Base(path))
+		return
+	}
+
+	if err := w.keyReloader.Reload(); err != nil {
+		// The store preserves the last known-good keys and logs the error.
+		w.logger.Debug("API key reload failed",
+			"file", filepath.Base(path),
+			"error", err)
+	}
 }
 
 // handleCreateOrWrite processes CREATE and WRITE events
