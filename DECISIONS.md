@@ -51,6 +51,35 @@ decision says otherwise.
   keeping startup non-blocking. Shutdown cancels in-flight batches via
   `ExecContext`.
 
+## Ticket #33 — API-key authentication (slice 1 backend)
+
+- **A missing key file means zero keys; a malformed one keeps last known-good.**
+  Deleting `api-keys.json` at runtime revokes every key (gated requests return
+  503 until a key file returns), while a file that exists but cannot be parsed
+  leaves the previous set active (A12). This is the fail-closed reading of the
+  brief: deletion is a deliberate act, a typo is not.
+- **`AUTH_DISABLED` parsing uses `strconv.ParseBool`; invalid values keep auth
+  enabled with one WARN.** `true`/`1`/`TRUE` disable authentication; unset,
+  `false`, and `0` keep it enabled. Malformed input never opens the API.
+- **Only enabled entries with a non-empty key are loaded.** An omitted
+  `enabled` field defaults to false, so a half-written entry cannot grant
+  access; empty-key entries are ignored with a WARN. IDs are optional and are
+  never used for comparison.
+- **The watcher learns about the key store through `SetKeyReloader` before
+  `Start`.** This keeps the existing `NewWatcher` signature (and every watcher
+  test) unchanged. The watcher skips `api-keys.json` unconditionally and only
+  reloads it when a reloader is configured.
+- **`X-API-Key` is added to `Access-Control-Allow-Headers`.** Browser clients
+  must survive CORS preflight once the UI starts sending the header; the change
+  is additive to the existing allow-list.
+- **`keygen` defaults its id to `keygen-<UTC yyyyMMddTHHmmssZ>`.** It prints one
+  indented JSON object with a trailing newline; the operator pastes it into the
+  `keys` array.
+- **`SetupRouter` takes the key store and `authDisabled` explicitly.** A nil
+  store is treated as zero keys (503), so every caller fails closed. Contract
+  and integration tests pass `testhelpers.NewTestAuthStore(t)` and therefore
+  exercise the middleware with authentication enabled (A9).
+
 ## Ticket #24 — Email provider on go-mail v0.8.2
 
 - **Port 465 keeps implicit TLS.** D5 maps `use_tls` to STARTTLS policies, but
