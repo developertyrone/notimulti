@@ -67,7 +67,44 @@ cat > configs/email-example.json <<EOF
 EOF
 ```
 
-### 3. Start the Server
+### 3. Create the API Key File
+
+Every endpoint except `/api/v1/health`, `/api/v1/ready`, `/api/v1/docs`, and
+`/api/v1/openapi.yaml` requires an `X-API-Key` header. Generate a first key
+entry (requires Go) and add it to `configs/api-keys.json`:
+
+```bash
+# keygen prints one ready-to-paste entry, e.g.
+# {"id":"quickstart","key":"nm_...","enabled":true}
+(cd backend && go run ./cmd/keygen -id quickstart) > /tmp/notimulti-key-entry.json
+
+# Wrap the entry in the keys array required by api-keys.json
+{ echo '{"keys": ['; cat /tmp/notimulti-key-entry.json; echo ']}'; } > configs/api-keys.json
+
+# Used by the curl examples below
+export NOTIMULTI_API_KEY="$(sed -n 's/.*"key": "\(.*\)",/\1/p' /tmp/notimulti-key-entry.json)"
+```
+
+The resulting `configs/api-keys.json` looks like:
+
+```json
+{
+  "keys": [
+    {
+      "id": "quickstart",
+      "key": "nm_...",
+      "enabled": true
+    }
+  ]
+}
+```
+
+Only entries with `"enabled": true` and a non-empty `key` are accepted. If the
+file is missing or has no enabled keys, gated endpoints return `503` while
+health and readiness stay available. For a throwaway local run you can set
+`AUTH_DISABLED=true` instead, but never use it in production.
+
+### 4. Start the Server
 
 ```bash
 docker-compose up -d
@@ -79,30 +116,33 @@ This will:
 - Mount `configs/` directory for provider configurations
 - Mount `data/` directory for SQLite database persistence
 
-### 4. Verify It's Running
+### 5. Verify It's Running
 
 ```bash
-# Check health endpoint
+# Check health endpoint (anonymous — no API key required)
 curl http://localhost:8080/api/v1/health
 
 # Expected output:
 # {"status":"ok","version":"dev","timestamp":"2025-11-06T10:30:00Z"}
 
-# List providers
-curl http://localhost:8080/api/v1/providers
+# List providers (gated)
+curl -H "X-API-Key: $NOTIMULTI_API_KEY" \
+  http://localhost:8080/api/v1/providers
 
 # Expected output:
 # {"providers":[{"id":"telegram-example","type":"telegram","status":"active",...}]}
 ```
 
-### 5. Open the Web UI
+### 6. Open the Web UI
 
-Navigate to http://localhost:8080 in your browser. You should see:
+Navigate to http://localhost:8080 in your browser. Paste the key from
+`configs/api-keys.json` when the UI prompts for it. You should see:
 - Dashboard with your configured provider(s)
 - "Test" button next to each provider
 - Notification history page (empty initially)
+- A "Sign out" control that clears the stored key
 
-### 6. Test Your Provider
+### 7. Test Your Provider
 
 **Via UI**:
 1. Click the "Test" button next to your provider
@@ -111,17 +151,19 @@ Navigate to http://localhost:8080 in your browser. You should see:
 
 **Via API**:
 ```bash
-curl -X POST http://localhost:8080/api/v1/providers/telegram-example/test
+curl -X POST http://localhost:8080/api/v1/providers/telegram-example/test \
+  -H "X-API-Key: $NOTIMULTI_API_KEY"
 
 # Expected output:
 # {"result":"success","tested_at":"2025-11-06T10:30:00Z","message":"Test notification sent successfully"}
 ```
 
-### 7. Send a Real Notification
+### 8. Send a Real Notification
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/notifications \
   -H "Content-Type: application/json" \
+  -H "X-API-Key: $NOTIMULTI_API_KEY" \
   -d '{
     "provider_id": "telegram-example",
     "recipient": "YOUR_CHAT_ID_HERE",
@@ -133,7 +175,7 @@ curl -X POST http://localhost:8080/api/v1/notifications \
 # {"id":1,"status":"pending","created_at":"2025-11-06T10:30:00Z"}
 ```
 
-### 8. View Notification History
+### 9. View Notification History
 
 **Via UI**:
 - Navigate to http://localhost:8080/history
@@ -142,7 +184,8 @@ curl -X POST http://localhost:8080/api/v1/notifications \
 
 **Via API**:
 ```bash
-curl "http://localhost:8080/api/v1/notifications/history?page_size=10"
+curl -H "X-API-Key: $NOTIMULTI_API_KEY" \
+  "http://localhost:8080/api/v1/notifications/history?page_size=10"
 
 # Returns paginated notification history
 ```
@@ -183,6 +226,7 @@ services:
 
 **Key Configuration**:
 - `configs/` mounted read-only for security
+- `configs/api-keys.json` must exist inside the mounted directory; without it, gated endpoints return `503`
 - `data/` mounted for database persistence
 - Health check monitors server availability
 - `restart: unless-stopped` ensures automatic recovery
@@ -193,7 +237,8 @@ services:
 |----------|---------|-------------|
 | `PORT` | 8080 | HTTP port for API and UI |
 | `LOG_LEVEL` | info | Log level (debug, info, warn, error) |
-| `CONFIG_DIR` | /app/configs | Provider configuration directory |
+| `CONFIG_DIR` | /app/configs | Provider configuration directory (also holds `api-keys.json`) |
+| `AUTH_DISABLED` | unset (authentication enabled) | Local-development escape hatch; `true` accepts every request without a key and logs a startup warning. Never enable in production. |
 | `DB_PATH` | /app/data/notifications.db | SQLite database file path |
 | `STATUS_REFRESH_SECONDS` | 30 | Seconds between background provider status checks; clamped to the 5–300 range |
 | `LOG_RETENTION_DAYS` | 90 | Days to keep notification logs; `0` or a negative value disables cleanup |
@@ -253,6 +298,20 @@ workflow report their git tag. Override it with
 
 2. Save changes - server reloads within 30 seconds
 
+### Rotate an API Key
+
+1. Edit `configs/api-keys.json` — add an entry, set `"enabled": false` to
+   suspend a key, or delete an entry to revoke it:
+   ```bash
+   nano configs/api-keys.json
+   ```
+2. Save. The watcher debounces writes for 300 ms and reloads the key set; no
+   restart is needed. Clients using a disabled or deleted key get
+   `401 {"error":"invalid or missing API key"}`.
+3. A malformed edit logs `ERROR` and keeps the last known-good keys. Deleting
+   the file revokes every key; gated endpoints then return `503` until a key
+   file is restored.
+
 ### View Logs
 
 ```bash
@@ -296,7 +355,8 @@ docker-compose restart notimulti
 
 Check the error message in the UI or via API:
 ```bash
-curl http://localhost:8080/api/v1/providers/telegram-example
+curl -H "X-API-Key: $NOTIMULTI_API_KEY" \
+  http://localhost:8080/api/v1/providers/telegram-example
 ```
 
 Common issues:
@@ -314,6 +374,15 @@ docker-compose up -d
 # Check logs for detailed error
 docker-compose logs -f notimulti
 ```
+
+### 401 or 503 from the API
+
+- `401 {"error":"invalid or missing API key"}`: the `X-API-Key` header is
+  missing or does not match an enabled key. Check the key in
+  `configs/api-keys.json` and the `export NOTIMULTI_API_KEY=...` line.
+- `503 {"error":"no API keys configured; set AUTH_DISABLED=true for local development"}`:
+  the key file is missing, empty, or has no enabled entries. Create
+  `configs/api-keys.json` (step 3) or check the `api-keys.json` mount.
 
 ### Database Locked Errors
 
@@ -352,6 +421,8 @@ docker info
 Before deploying to production:
 
 - [ ] Replace example credentials with real provider tokens
+- [ ] Create `CONFIG_DIR/api-keys.json` with enabled keys and restrict it to mode `600`
+- [ ] Keep `AUTH_DISABLED` unset in production
 - [ ] Set `LOG_LEVEL=info` (not debug)
 - [ ] Configure log aggregation (Elasticsearch, CloudWatch, etc.)
 - [ ] Set up database backups (volume snapshots or periodic exports)

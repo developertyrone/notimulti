@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **API-key authentication**: every `/api/v1` endpoint except `/health`, `/ready`, `/docs`, and `/openapi.yaml` now requires an `X-API-Key` header matching an enabled entry in `CONFIG_DIR/api-keys.json`. The key file is hot-reloaded by the configuration watcher (add, disable, or remove a key without a restart); `backend/cmd/keygen` prints a ready-to-paste entry; zero configured keys fails closed with `503` unless `AUTH_DISABLED=true`. The browser UI prompts for the key on the first `401`, stores it in `localStorage`, and offers **Sign out**. OpenAPI now declares `ApiKeyAuth` on every gated operation, and the Kubernetes manifests mount the key file from a Secret.
 - **Build version canary**: `GET /api/v1/health` now reports the version injected at build time with `-ldflags "-X main.Version=..."`. The default build reports `dev`; the Docker build accepts `--build-arg VERSION=...`, and the release workflow passes the detected git tag.
 - **Notification log retention enforcement**: `LOG_RETENTION_DAYS` (default 90) now prunes old logs at startup and once per day, deleting in batches. `0` or a negative value disables cleanup.
 - **Background provider status refresh**: `STATUS_REFRESH_SECONDS` (default 30, clamped to 5–300) controls the registry refresh loop, and provider responses expose the additive `status_checked_at` timestamp.
@@ -214,7 +215,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Known Limitations
 
 ### v1.0.0
-- **No authentication**: API endpoints are not authenticated (suitable for internal use only)
 - **No WebSocket support**: UI uses polling (30s interval) instead of real-time updates
 - **No message queue**: Notifications are sent synchronously (no guaranteed delivery on server crash)
 - **Single instance**: No horizontal scaling support (SQLite limitation)
@@ -226,7 +226,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **No rate limiting**: No per-provider or per-client rate limiting
 
 ### Workarounds
-- **Authentication**: Use reverse proxy (nginx/caddy) with HTTP Basic Auth or API key validation
 - **Real-time updates**: Implement WebSocket endpoint in future version or use Server-Sent Events
 - **Guaranteed delivery**: Use external message queue (Redis, RabbitMQ) in future version
 - **Horizontal scaling**: Migrate to PostgreSQL for multi-instance support
@@ -238,7 +237,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### v1.1.0 (Planned)
 - Additional providers: SMS (Twilio), Slack, Discord, Microsoft Teams
 - Notification templates with variable substitution
-- API key authentication
 - WebSocket support for real-time UI updates
 - Email attachment support
 
