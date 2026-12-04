@@ -16,15 +16,6 @@ const (
 	noAPIKeysMessage     = "no API keys configured; set AUTH_DISABLED=true for local development"
 )
 
-// anonymousPaths are the only endpoints reachable without an API key:
-// operational probes and API documentation.
-var anonymousPaths = map[string]struct{}{
-	"/api/v1/health":       {},
-	"/api/v1/ready":        {},
-	"/api/v1/docs":         {},
-	"/api/v1/openapi.yaml": {},
-}
-
 // APIKeyStore is the slice of the auth key store the middleware needs.
 type APIKeyStore interface {
 	Count() int
@@ -73,9 +64,14 @@ func APIKeyAuthMiddleware(store APIKeyStore, disabled bool) gin.HandlerFunc {
 	}
 }
 
-// isAnonymousPath reports whether path is exempt from API-key checks. The
-// comparison is exact: lookalike paths stay gated.
+// isAnonymousPath reports whether path is exempt from API-key checks. Only
+// operational probes and API documentation are anonymous; the comparison is
+// exact, so lookalike paths stay gated.
 func isAnonymousPath(path string) bool {
-	_, ok := anonymousPaths[path]
-	return ok
+	switch path {
+	case "/api/v1/health", "/api/v1/ready", "/api/v1/docs", "/api/v1/openapi.yaml":
+		return true
+	default:
+		return false
+	}
 }
