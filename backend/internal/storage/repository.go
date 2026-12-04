@@ -43,20 +43,20 @@ type HistoryFilters struct {
 
 // NotificationLogEntry represents a notification log record from the database
 type NotificationLogEntry struct {
-	ID           int            `json:"id"`
-	ProviderID   string         `json:"provider_id"`
-	ProviderType string         `json:"provider_type"`
-	Recipient    string         `json:"recipient"`
-	Message      string         `json:"message"`
-	Subject      sql.NullString `json:"subject"`
-	Metadata     sql.NullString `json:"metadata"`
-	Priority     string         `json:"priority"`
-	Status       string         `json:"status"`
-	ErrorMessage sql.NullString `json:"error_message"`
-	Attempts     int            `json:"attempts"`
-	CreatedAt    string         `json:"created_at"`
-	DeliveredAt  sql.NullString `json:"delivered_at"`
-	IsTest       bool           `json:"is_test"`
+	ID           int        `json:"id"`
+	ProviderID   string     `json:"provider_id"`
+	ProviderType string     `json:"provider_type"`
+	Recipient    string     `json:"recipient"`
+	Message      string     `json:"message"`
+	Subject      NullString `json:"subject"`
+	Metadata     NullString `json:"metadata"`
+	Priority     string     `json:"priority"`
+	Status       string     `json:"status"`
+	ErrorMessage NullString `json:"error_message"`
+	Attempts     int        `json:"attempts"`
+	CreatedAt    string     `json:"created_at"`
+	DeliveredAt  NullString `json:"delivered_at"`
+	IsTest       bool       `json:"is_test"`
 }
 
 // buildHistoryQuery constructs the SQL query with filters

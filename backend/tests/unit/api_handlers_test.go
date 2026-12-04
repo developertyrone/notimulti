@@ -62,7 +62,7 @@ func TestHandleGetNotificationHistoryResponses(t *testing.T) {
 		}
 
 		var body struct {
-			Notifications []storage.NotificationLogEntry `json:"notifications"`
+			Notifications []map[string]json.RawMessage `json:"notifications"`
 			Pagination    struct {
 				PageSize   int  `json:"page_size"`
 				HasMore    bool `json:"has_more"`
@@ -80,6 +80,12 @@ func TestHandleGetNotificationHistoryResponses(t *testing.T) {
 		if !body.Pagination.HasMore || body.Pagination.NextCursor == nil {
 			t.Fatalf("expected pagination to indicate more data: %+v", body.Pagination)
 		}
+
+		entry := body.Notifications[0]
+		assertJSONFieldEquals(t, entry, "subject", "null")
+		assertJSONFieldEquals(t, entry, "metadata", `"{}"`)
+		assertJSONFieldEquals(t, entry, "error_message", `""`)
+		assertJSONStringField(t, entry, "delivered_at")
 	})
 }
 
@@ -88,6 +94,9 @@ func TestHandleGetNotificationDetail(t *testing.T) {
 	defer closeSQLDB(t, db)
 
 	id := insertLog(t, db, "email-2", "email", storage.StatusSent, time.Now(), false)
+	if _, err := db.Exec("UPDATE notification_logs SET subject = ? WHERE id = ?", "notimulti deployed", id); err != nil {
+		t.Fatalf("failed to set subject: %v", err)
+	}
 
 	handler := api.HandleGetNotificationDetail(repo)
 
@@ -129,14 +138,58 @@ func TestHandleGetNotificationDetail(t *testing.T) {
 			t.Fatalf("expected 200, got %d", w.Code)
 		}
 
-		var entry storage.NotificationLogEntry
+		var entry map[string]json.RawMessage
 		if err := json.Unmarshal(w.Body.Bytes(), &entry); err != nil {
 			t.Fatalf("failed to parse response: %v", err)
 		}
-		if entry.ID != id {
-			t.Fatalf("expected id %d, got %d", id, entry.ID)
+
+		var gotID int
+		if err := json.Unmarshal(entry["id"], &gotID); err != nil {
+			t.Fatalf("failed to parse id: %v", err)
 		}
+		if gotID != id {
+			t.Fatalf("expected id %d, got %d", id, gotID)
+		}
+
+		assertJSONFieldEquals(t, entry, "subject", `"notimulti deployed"`)
+		assertJSONFieldEquals(t, entry, "metadata", `"{}"`)
+		assertJSONFieldEquals(t, entry, "error_message", `""`)
+		assertJSONStringField(t, entry, "delivered_at")
 	})
+}
+
+// assertJSONFieldEquals checks that field is present and serialized exactly as
+// want. It also guards against the database/sql.NullString wrapper leaking into
+// the response.
+func assertJSONFieldEquals(t *testing.T, entry map[string]json.RawMessage, field, want string) {
+	t.Helper()
+
+	raw, ok := entry[field]
+	if !ok {
+		t.Fatalf("field %q missing from response", field)
+	}
+	if got := string(raw); got != want {
+		t.Fatalf("field %q = %s, want %s", field, got, want)
+	}
+	if strings.Contains(string(raw), `"String"`) || strings.Contains(string(raw), `"Valid"`) {
+		t.Fatalf("field %q leaks sql.NullString wrapper: %s", field, raw)
+	}
+}
+
+// assertJSONStringField checks that field is a plain JSON string rather than a
+// database/sql.NullString wrapper.
+func assertJSONStringField(t *testing.T, entry map[string]json.RawMessage, field string) string {
+	t.Helper()
+
+	raw, ok := entry[field]
+	if !ok {
+		t.Fatalf("field %q missing from response", field)
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		t.Fatalf("field %q = %s, want a plain JSON string: %v", field, raw, err)
+	}
+	return value
 }
 
 func TestHandleReadinessCheck(t *testing.T) {
