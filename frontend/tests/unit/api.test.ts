@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { fetchProviders, fetchProviderDetail } from '../../src/services/api'
+import { isAuthRequired, provideApiKey } from '../../src/services/auth'
 
 // Mock fetch globally
 global.fetch = vi.fn()
@@ -7,9 +8,58 @@ global.fetch = vi.fn()
 describe('API Service', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    window.localStorage.clear()
   })
 
   const baseUrl = window.location.origin
+
+  describe('API key header', () => {
+    it('adds X-API-Key from localStorage when a key is stored', async () => {
+      window.localStorage.setItem('notimulti_api_key', 'nm_test_key')
+      ;(global.fetch as any).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ providers: [], count: 0 })
+      })
+
+      await fetchProviders()
+
+      expect(global.fetch).toHaveBeenCalledWith(
+        `${baseUrl}/api/v1/providers`,
+        expect.objectContaining({
+          method: 'GET',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-API-Key': 'nm_test_key'
+          }
+        })
+      )
+    })
+  })
+
+  describe('401 handling', () => {
+    it('raises auth-required and retries the failed request with the submitted key', async () => {
+      ;(global.fetch as any)
+        .mockResolvedValueOnce({ ok: false, status: 401 })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ providers: [], count: 0 })
+        })
+
+      const pending = fetchProviders()
+
+      await vi.waitFor(() => expect(isAuthRequired.value).toBe(true))
+      expect(global.fetch).toHaveBeenCalledTimes(1)
+
+      provideApiKey('nm_valid_key')
+
+      await expect(pending).resolves.toEqual([])
+      expect(global.fetch).toHaveBeenCalledTimes(2)
+      expect((global.fetch as any).mock.calls[1][1].headers).toEqual({
+        'Content-Type': 'application/json',
+        'X-API-Key': 'nm_valid_key'
+      })
+    })
+  })
 
   describe('fetchProviders', () => {
     it('should fetch providers successfully', async () => {

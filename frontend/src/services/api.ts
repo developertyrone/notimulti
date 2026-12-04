@@ -1,6 +1,48 @@
 // API service for communication with notification server backend
 
+import { getStoredApiKey, requireApiKey } from './auth'
+
 const API_BASE_URL = import.meta.env.VITE_API_URL || window.location.origin
+const JSON_HEADERS = { 'Content-Type': 'application/json' }
+
+function apiKeyHeaders(key: string | null): Record<string, string> {
+  return key ? { ...JSON_HEADERS, 'X-API-Key': key } : { ...JSON_HEADERS }
+}
+
+async function request(path: string, init: RequestInit = {}): Promise<Response> {
+  let response = await fetch(`${API_BASE_URL}${path}`, {
+    ...init,
+    headers: apiKeyHeaders(getStoredApiKey()),
+  })
+
+  // A 401 means the UI needs a key. Wait for one submission, then retry the
+  // same request so the view loads without a manual refresh.
+  while (response.status === 401) {
+    const key = await requireApiKey()
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      headers: apiKeyHeaders(key),
+    })
+  }
+
+  return response
+}
+
+/**
+ * Checks a candidate key against a gated endpoint without storing it.
+ * Returns false for rejected keys and network failures.
+ */
+export async function validateApiKey(key: string): Promise<boolean> {
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/v1/providers`, {
+      method: 'GET',
+      headers: apiKeyHeaders(key),
+    })
+    return response.ok
+  } catch {
+    return false
+  }
+}
 
 export interface Provider {
   id: string
@@ -62,12 +104,7 @@ export interface HistoryFilters {
  */
 export async function fetchProviders(): Promise<Provider[]> {
   try {
-    const response = await fetch(`${API_BASE_URL}/api/v1/providers`, {
-      method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-    })
+    const response = await request('/api/v1/providers', { method: 'GET' })
 
     if (!response.ok) {
       throw new Error(`HTTP error! status: ${response.status}`)
@@ -89,12 +126,7 @@ export async function fetchProviders(): Promise<Provider[]> {
  */
 export async function fetchProviderDetail(id: string): Promise<Provider> {
   try {
-    const response = await fetch(`${API_BASE_URL}/api/v1/providers/${id}`, {
-      method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-    })
+    const response = await request(`/api/v1/providers/${id}`, { method: 'GET' })
 
     if (!response.ok) {
       if (response.status === 404) {
@@ -129,12 +161,7 @@ export async function getNotificationHistory(filters?: HistoryFilters): Promise<
     if (filters?.cursor) params.append('cursor', String(filters.cursor))
     if (filters?.page_size) params.append('page_size', String(filters.page_size))
 
-    const response = await fetch(`${API_BASE_URL}/api/v1/notifications/history?${params}`, {
-      method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-    })
+    const response = await request(`/api/v1/notifications/history?${params}`, { method: 'GET' })
 
     if (!response.ok) {
       throw new Error(`HTTP error! status: ${response.status}`)
@@ -155,12 +182,7 @@ export async function getNotificationHistory(filters?: HistoryFilters): Promise<
  */
 export async function getNotificationDetail(id: number): Promise<NotificationLogEntry> {
   try {
-    const response = await fetch(`${API_BASE_URL}/api/v1/notifications/${id}`, {
-      method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-    })
+    const response = await request(`/api/v1/notifications/${id}`, { method: 'GET' })
 
     if (!response.ok) {
       if (response.status === 404) {
@@ -184,12 +206,7 @@ export async function getNotificationDetail(id: number): Promise<NotificationLog
  */
 export async function testProvider(providerId: string): Promise<any> {
   try {
-    const response = await fetch(`${API_BASE_URL}/api/v1/providers/${providerId}/test`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-    })
+    const response = await request(`/api/v1/providers/${providerId}/test`, { method: 'POST' })
 
     if (!response.ok) {
       throw new Error(`HTTP error! status: ${response.status}`)
