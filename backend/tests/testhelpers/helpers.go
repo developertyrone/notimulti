@@ -3,11 +3,57 @@ package testhelpers
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
 	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/developertyrone/notimulti/internal/auth"
 	"github.com/developertyrone/notimulti/internal/providers"
 )
+
+const (
+	// TestAPIKeyID is the id of the fixed key used by test routers.
+	TestAPIKeyID = "test-suite"
+
+	// TestAPIKey is the fixed nm_ key accepted by routers built with
+	// NewTestAuthStore. Tests run with authentication enabled (decision A9).
+	TestAPIKey = "nm_test_key_0123456789abcdefghijklmnopqrst"
+)
+
+// NewTestAuthStore returns a key store loaded with TestAPIKey so contract and
+// integration tests exercise the auth middleware with authentication enabled.
+func NewTestAuthStore(t *testing.T) *auth.Store {
+	t.Helper()
+	return NewAuthStore(t, fmt.Sprintf(
+		`{"keys":[{"id":%q,"key":%q,"enabled":true}]}`,
+		TestAPIKeyID, TestAPIKey,
+	))
+}
+
+// NewAuthStore writes content to a temporary api-keys.json and returns a
+// loaded store. An empty content creates no file, which produces a store with
+// zero configured keys (the fail-closed state).
+func NewAuthStore(t *testing.T, content string) *auth.Store {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), auth.KeyFileName)
+	if content != "" {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatalf("write test key file: %v", err)
+		}
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	store := auth.NewStore(path, logger)
+	if err := store.Reload(); err != nil {
+		t.Fatalf("load test key file: %v", err)
+	}
+	return store
+}
 
 // MockProvider is a simple mock implementation for testing
 type MockProvider struct {
@@ -67,6 +113,36 @@ func (m *MockProvider) Test(ctx context.Context) error {
 		return m.TestFunc(ctx)
 	}
 	return nil
+}
+
+// NewAuthenticatedRequest builds a request carrying the fixed test API key.
+// It returns an error rather than failing the test so goroutines can use it.
+func NewAuthenticatedRequest(method, url string, body io.Reader) (*http.Request, error) {
+	req, err := http.NewRequest(method, url, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-API-Key", TestAPIKey)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	return req, nil
+}
+
+// DoAuthenticated performs a request with the fixed test API key and fails the
+// test on transport errors.
+func DoAuthenticated(t *testing.T, method, url string, body io.Reader) *http.Response {
+	t.Helper()
+
+	req, err := NewAuthenticatedRequest(method, url, body)
+	if err != nil {
+		t.Fatalf("build authenticated request: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("perform authenticated request: %v", err)
+	}
+	return resp
 }
 
 // SetupTestDB creates a temporary test database

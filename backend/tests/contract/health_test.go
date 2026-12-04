@@ -8,13 +8,14 @@ import (
 
 	"github.com/developertyrone/notimulti/internal/api"
 	"github.com/developertyrone/notimulti/internal/providers"
+	"github.com/developertyrone/notimulti/tests/testhelpers"
 )
 
 const testVersion = "contract-test"
 
 func TestHealthEndpoint(t *testing.T) {
 	registry := providers.NewRegistry()
-	router := api.SetupRouter(registry, nil, nil, testVersion)
+	router := api.SetupRouter(registry, nil, nil, testVersion, testhelpers.NewTestAuthStore(t), false)
 	ts := httptest.NewServer(router)
 	defer ts.Close()
 
@@ -35,7 +36,7 @@ func TestHealthEndpoint(t *testing.T) {
 
 func TestHealthCheckJSONStructure(t *testing.T) {
 	registry := providers.NewRegistry()
-	router := api.SetupRouter(registry, nil, nil, testVersion)
+	router := api.SetupRouter(registry, nil, nil, testVersion, testhelpers.NewTestAuthStore(t), false)
 	ts := httptest.NewServer(router)
 	defer ts.Close()
 

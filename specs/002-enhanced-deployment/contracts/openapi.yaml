@@ -9,6 +9,10 @@ info:
     - Notification history query with filtering and pagination
     - Provider testing endpoint for configuration validation
     - Enhanced health checks for container readiness
+
+    All operations require the `ApiKeyAuth` scheme (the `X-API-Key` header)
+    except `/health`, `/ready`, `/docs`, and `/openapi.yaml`, which are
+    anonymous.
   version: 2.0.0
   contact:
     name: API Support
@@ -19,14 +23,20 @@ servers:
   - url: https://notimulti.example.com/api/v1
     description: Production server
 
+# Applies to every operation. Anonymous operations override it with
+# `security: []`.
+security:
+  - ApiKeyAuth: []
+
 paths:
   /health:
     get:
       summary: Health check endpoint (liveness probe)
-      description: Returns server health status for Kubernetes liveness probe
+      description: Returns server health status for Kubernetes liveness probe. Anonymous (no API key is required).
       operationId: healthCheck
       tags:
         - System
+      security: []
       responses:
         '200':
           description: Server process is alive
@@ -52,9 +62,11 @@ paths:
       description: |
         Returns readiness status for Kubernetes readiness probe.
         Checks database connection and provider registry initialization.
+        Anonymous (no API key is required).
       operationId: readinessCheck
       tags:
         - System
+      security: []
       responses:
         '200':
           description: Server is ready to handle requests
@@ -94,6 +106,48 @@ paths:
                       providers:
                         type: string
                         example: "ok"
+
+  /docs:
+    get:
+      summary: API documentation UI
+      description: Serves the Swagger UI for this API. Anonymous (no API key is required).
+      operationId: apiDocs
+      tags:
+        - System
+      security: []
+      responses:
+        '200':
+          description: Swagger UI HTML
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /openapi.yaml:
+    get:
+      summary: OpenAPI specification
+      description: Serves this OpenAPI contract as YAML. Anonymous (no API key is required).
+      operationId: openapiSpec
+      tags:
+        - System
+      security: []
+      responses:
+        '200':
+          description: OpenAPI specification
+          content:
+            application/x-yaml:
+              schema:
+                type: string
+        '500':
+          description: OpenAPI specification file not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "OpenAPI specification not found"
 
   /notifications:
     post:
@@ -166,6 +220,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/AuthUnavailable'
 
   /notifications/history:
     get:
@@ -247,6 +305,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/AuthUnavailable'
 
   /notifications/{id}:
     get:
@@ -276,6 +338,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/AuthUnavailable'
 
   /providers:
     get:
@@ -312,6 +378,10 @@ paths:
                     status_checked_at: "2025-11-03T09:30:15Z"
                     last_test_at: null
                     last_test_status: null
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/AuthUnavailable'
 
   /providers/{id}:
     get:
@@ -341,6 +411,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/AuthUnavailable'
 
   /providers/{id}/test:
     post:
@@ -387,6 +461,10 @@ paths:
               example:
                 code: "RATE_LIMITED"
                 message: "Provider test already in progress or tested recently. Please wait."
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/AuthUnavailable'
 
 components:
   schemas:
@@ -684,12 +762,46 @@ components:
           example:
             field_name: "error description"
 
+    AuthError:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: string
+          description: Human-readable error message
+          example: "invalid or missing API key"
+
+  responses:
+    Unauthorized:
+      description: The X-API-Key header is missing or does not match an enabled key
+      headers:
+        WWW-Authenticate:
+          description: Names the accepted authentication scheme
+          schema:
+            type: string
+            example: X-API-Key
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AuthError'
+          example:
+            error: "invalid or missing API key"
+    AuthUnavailable:
+      description: No API keys are configured, so gated requests are refused (fail closed)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AuthError'
+          example:
+            error: "no API keys configured; set AUTH_DISABLED=true for local development"
+
   securitySchemes:
     ApiKeyAuth:
       type: apiKey
       in: header
       name: X-API-Key
-      description: API key authentication (optional, for future use)
+      description: Shared-secret API key sent in the X-API-Key header. Required on every operation except the anonymous health, readiness, docs, and OpenAPI endpoints.
 
 tags:
   - name: System

@@ -77,13 +77,25 @@ spec:
         - name: config
           mountPath: /app/configs
           readOnly: true
+        # The API key file is a Secret mounted over the ConfigMap directory.
+        # subPath mounts do NOT receive Secret updates: rotate the Secret and
+        # restart the StatefulSet (see README.md).
+        - name: api-keys
+          mountPath: /app/configs/api-keys.json
+          subPath: api-keys.json
+          readOnly: true
         - name: data
           mountPath: /app/data
-      
+
       volumes:
       - name: config
         configMap:
           name: notimulti-config
+      - name: api-keys
+        secret:
+          secretName: notimulti-api-keys
+          # 0440 read access for the pod's fsGroup (1000).
+          defaultMode: 0440
   
   # Volume claim template for StatefulSet
   volumeClaimTemplates:

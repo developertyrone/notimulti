@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/developertyrone/notimulti/internal/auth"
 )
 
 // Loader handles loading provider configurations from files
@@ -36,6 +38,12 @@ func (l *Loader) LoadAll() ([]*ProviderConfig, error) {
 	var errors []error
 
 	for _, file := range files {
+		// api-keys.json lives in the same directory but is not a provider
+		// config; auth.Store loads it separately.
+		if auth.IsKeyFile(file) {
+			continue
+		}
+
 		config, err := l.LoadFile(file)
 		if err != nil {
 			errors = append(errors, fmt.Errorf("file %s: %w", filepath.Base(file), err))

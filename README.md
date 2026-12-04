@@ -31,6 +31,11 @@ cat > configs/telegram-example.json <<EOF
 }
 EOF
 
+# Generate a first API key entry (requires Go) and write the key file.
+(cd backend && go run ./cmd/keygen -id local) > /tmp/notimulti-key-entry.json
+{ echo '{"keys": ['; cat /tmp/notimulti-key-entry.json; echo ']}'; } > configs/api-keys.json
+export NOTIMULTI_API_KEY="$(sed -n 's/.*"key": "\(.*\)",/\1/p' /tmp/notimulti-key-entry.json)"
+
 # Start with Docker Compose (pulls prebuilt image)
 docker-compose -f deploy/docker-compose.yml up -d
 
@@ -68,6 +73,10 @@ go mod download
 cp .env.example .env
 # Edit .env with your configuration
 
+# Create configs/api-keys.json (see Authentication) or gated API
+# calls will return 503. Generate an entry with:
+#   go run ./cmd/keygen -id local
+
 # Set up frontend
 cd ../frontend
 npm install
@@ -98,9 +107,13 @@ cat > backend/configs/telegram-test.json << EOF
 }
 EOF
 
+# Use the key from backend/configs/api-keys.json (see Authentication)
+export NOTIMULTI_API_KEY="nm_..."
+
 # Send a notification
 curl -X POST http://localhost:8080/api/v1/notifications \
   -H "Content-Type: application/json" \
+  -H "X-API-Key: $NOTIMULTI_API_KEY" \
   -d '{
     "provider_id": "telegram-test",
     "recipient": "YOUR_CHAT_ID",
@@ -173,9 +186,94 @@ curl -X POST http://localhost:8080/api/v1/notifications \
 
 ## 📚 API Documentation
 
+### Authentication
+
+Every endpoint except the four anonymous operational paths — `/api/v1/health`,
+`/api/v1/ready`, `/api/v1/docs`, and `/api/v1/openapi.yaml` — requires an API
+key in the `X-API-Key` header:
+
+```bash
+curl -H "X-API-Key: $NOTIMULTI_API_KEY" http://localhost:8080/api/v1/providers
+```
+
+Keys live in `$CONFIG_DIR/api-keys.json` (`./configs/api-keys.json` locally,
+`/app/configs/api-keys.json` in the container). Create one entry per key; only
+entries with `"enabled": true` and a non-empty `key` are accepted:
+
+```json
+{
+  "keys": [
+    {
+      "id": "ci-runner",
+      "key": "nm_<32 random bytes, base64url>",
+      "enabled": true
+    }
+  ]
+}
+```
+
+Generate a ready-to-paste entry with the bundled `keygen` command (run from
+`backend/`):
+
+```bash
+cd backend
+go run ./cmd/keygen -id ci-runner
+```
+
+```json
+{
+  "id": "ci-runner",
+  "key": "nm_...",
+  "enabled": true
+}
+```
+
+There is a single scope: any valid key may send notifications, read history,
+and query providers. The browser UI asks for the key on the first `401`, stores
+it in `localStorage` under `notimulti_api_key`, retries the failed request, and
+offers **Sign out** to clear it. The key is never rendered back into the page or
+written to the logs.
+
+#### Authentication errors
+
+| Status | Response body | Meaning |
+|--------|---------------|---------|
+| `401` | `{"error":"invalid or missing API key"}` | The header is missing or matches no enabled key. The response also sets `WWW-Authenticate: X-API-Key`. |
+| `503` | `{"error":"no API keys configured; set AUTH_DISABLED=true for local development"}` | The key file is missing, empty, or has no enabled entries (a file that is malformed at startup also leaves zero keys). This is a configuration failure, not a bad credential. |
+
+Rejections are logged at `WARN` with the client IP, method, path, and a masked
+key (at most the first eight characters). The full key is never logged.
+
+#### Rotating keys
+
+Edit `api-keys.json` and save; the configuration watcher debounces writes for
+300 ms and reloads the key set. No restart is needed.
+
+- **Add** an entry with `"enabled": true` to grant access.
+- **Disable** an entry by setting `"enabled": false`.
+- **Revoke** a key by deleting its entry.
+
+A malformed edit keeps the last known-good key set and logs an `ERROR` (a file
+that is malformed at startup leaves zero keys, so gated requests return `503`).
+Deleting the file revokes every key.
+
+#### `AUTH_DISABLED` (local development only)
+
+Set `AUTH_DISABLED=true` to accept every request without a key. This is an
+explicit local-development escape hatch: anyone who can reach the port can send
+notifications and read history. The server logs a loud `WARN` at startup while
+it is enabled. Unset, `false`, and `0` keep authentication enabled; invalid
+values also keep it enabled and log a warning.
+
 ### Endpoints
 
+Except for the anonymous paths listed above, every request must carry
+`X-API-Key`.
+
 #### Health Check
+
+Anonymous — no API key required.
+
 ```http
 GET /api/v1/health
 ```
@@ -195,6 +293,7 @@ GET /api/v1/health
 ```http
 POST /api/v1/notifications
 Content-Type: application/json
+X-API-Key: nm_...
 ```
 
 **Request Body:**
@@ -223,6 +322,7 @@ Content-Type: application/json
 #### List Providers
 ```http
 GET /api/v1/providers
+X-API-Key: nm_...
 ```
 
 **Response:**
@@ -242,6 +342,7 @@ GET /api/v1/providers
 #### Get Provider Details
 ```http
 GET /api/v1/providers/:id
+X-API-Key: nm_...
 ```
 
 **Response:**
@@ -311,7 +412,8 @@ Create `backend/.env` from `.env.example`:
 | `PORT` | `8080` | HTTP port for the API and UI |
 | `LOG_LEVEL` | `INFO` | Log level: `DEBUG`, `INFO`, `WARN`, `ERROR` |
 | `LOG_FORMAT` | `json` | Log format: `json` or `text` |
-| `CONFIG_DIR` | `./configs` (container: `/app/configs`) | Provider configuration directory |
+| `CONFIG_DIR` | `./configs` (container: `/app/configs`) | Provider configuration directory (also holds `api-keys.json`) |
+| `AUTH_DISABLED` | unset (authentication enabled) | Local-development escape hatch; `true` accepts every request without an API key and logs a startup warning. Never enable in production. |
 | `DB_PATH` | `./notimulti.db` (container: `/app/data/notifications.db`) | SQLite database file |
 | `STATUS_REFRESH_SECONDS` | `30` | Seconds between background provider status checks; clamped to the 5–300 range |
 | `LOG_RETENTION_DAYS` | `90` | Days to keep notification logs; `0` or a negative value disables cleanup |
@@ -387,6 +489,9 @@ docker-compose -f deploy/docker-compose.yml up -d
 **For orchestrated production environments.**
 
 ```bash
+# Add a real key to deploy/k8s/api-keys-secret.yaml first
+kubectl apply -f deploy/k8s/api-keys-secret.yaml
+
 # Apply Kubernetes manifests
 kubectl apply -f deploy/k8s/configmap.yaml
 kubectl apply -f deploy/k8s/deployment.yaml
@@ -401,6 +506,7 @@ kubectl apply -f deploy/k8s/ingress.yaml
 - Liveness and readiness probes
 - Resource limits and security context
 - ConfigMap for provider configuration
+- Secret volume for `api-keys.json`
 - Optional Ingress for HTTPS
 
 📦 **Full Guide:** [deploy/k8s/README.md](deploy/k8s/README.md)
@@ -540,24 +646,28 @@ server {
 
 ## 🔒 Security Considerations
 
-1. **File Permissions:**
+1. **API authentication:**
+   - All endpoints except `/health`, `/ready`, `/docs`, and `/openapi.yaml` require the `X-API-Key` header.
+   - Keep `api-keys.json` at mode `600` and rotate keys by editing the file; the watcher reloads it without a restart.
+   - Never enable `AUTH_DISABLED` outside local development. See [Authentication](#authentication).
+
+2. **File Permissions:**
    ```bash
    chmod 600 backend/.env
    chmod 600 backend/configs/*.json
    chmod 600 backend/notimulti.db
    ```
 
-2. **Secret Management:**
-   - Never commit `.env` or provider configs to version control
+3. **Secret Management:**
+   - Never commit `.env`, provider configs, or `api-keys.json` to version control
    - Use secret management tools (Vault, AWS Secrets Manager) for production
 
-3. **Network Security:**
+4. **Network Security:**
    - Use reverse proxy with TLS/SSL
    - Configure firewall rules
-   - Consider API authentication for public exposure
 
-4. **Monitoring:**
-   - Monitor logs for errors and security events
+5. **Monitoring:**
+   - Monitor logs for errors and security events, including `401`/`503` spikes
    - Set up alerts for critical failures
    - Track disk usage for database growth
 
@@ -616,7 +726,6 @@ See [CHANGELOG.md](CHANGELOG.md) for detailed feature roadmap.
 - SMS provider (Twilio)
 - Slack, Discord, Microsoft Teams providers
 - Notification templates
-- API key authentication
 
 **v1.2.0 (Planned):**
 - Retry queue for failed notifications

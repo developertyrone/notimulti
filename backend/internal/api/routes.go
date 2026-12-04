@@ -14,8 +14,10 @@ import (
 )
 
 // SetupRouter initializes and configures the Gin router. version is reported by
-// the health endpoint and is set at build time.
-func SetupRouter(registry *providers.Registry, logger *storage.NotificationLogger, repo *storage.Repository, version string) *gin.Engine {
+// the health endpoint and is set at build time. keyStore supplies the API keys
+// enforced on the /api/v1 group; a nil store or zero keys fails closed unless
+// authDisabled is true.
+func SetupRouter(registry *providers.Registry, logger *storage.NotificationLogger, repo *storage.Repository, version string, keyStore APIKeyStore, authDisabled bool) *gin.Engine {
 	// Set Gin to release mode for production
 	gin.SetMode(gin.ReleaseMode)
 
@@ -30,8 +32,10 @@ func SetupRouter(registry *providers.Registry, logger *storage.NotificationLogge
 	// Add CORS middleware
 	router.Use(CORSMiddleware())
 
-	// API v1 routes
+	// API v1 routes. Everything in this group is gated except the anonymous
+	// probes and docs paths exempted inside the middleware.
 	v1 := router.Group("/api/v1")
+	v1.Use(APIKeyAuthMiddleware(keyStore, authDisabled))
 	{
 		// Notification endpoints
 		v1.POST("/notifications", HandleSendNotification(registry, logger))
@@ -180,7 +184,7 @@ func CORSMiddleware() gin.HandlerFunc {
 		h.Set("Access-Control-Allow-Origin", allowOrigin)
 		h.Set("Vary", "Origin")
 		h.Set("Access-Control-Allow-Credentials", "true")
-		h.Set("Access-Control-Allow-Headers", "Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, accept, origin, Cache-Control, X-Requested-With")
+		h.Set("Access-Control-Allow-Headers", "Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, X-API-Key, accept, origin, Cache-Control, X-Requested-With")
 		h.Set("Access-Control-Allow-Methods", "POST, OPTIONS, GET, PUT, DELETE")
 
 		if c.Request.Method == "OPTIONS" {

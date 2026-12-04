@@ -1,7 +1,12 @@
 openapi: 3.0.3
 info:
   title: Centralized Notification Server API
-  description: REST API for sending notifications through multiple provider channels (Telegram, Email)
+  description: |
+    REST API for sending notifications through multiple provider channels (Telegram, Email).
+
+    All operations require the `ApiKeyAuth` scheme (the `X-API-Key` header)
+    except `/health`, `/ready`, `/docs`, and `/openapi.yaml`, which are
+    anonymous.
   version: 1.0.0
   contact:
     name: API Support
@@ -12,14 +17,20 @@ servers:
   - url: http://localhost:8080/api/v1
     description: Production server (update with actual URL)
 
+# Applies to every operation. Anonymous operations override it with
+# `security: []`.
+security:
+  - ApiKeyAuth: []
+
 paths:
   /health:
     get:
       summary: Health check endpoint
-      description: Returns server health status
+      description: Returns server health status. Anonymous (no API key is required).
       operationId: healthCheck
       tags:
         - System
+      security: []
       responses:
         '200':
           description: Server is healthy
@@ -38,6 +49,96 @@ paths:
                   timestamp:
                     type: string
                     format: date-time
+
+  /ready:
+    get:
+      summary: Readiness check endpoint
+      description: Returns readiness status for Kubernetes readiness probes. Anonymous (no API key is required).
+      operationId: readinessCheck
+      tags:
+        - System
+      security: []
+      responses:
+        '200':
+          description: Server is ready to handle requests
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "ready"
+                  checks:
+                    type: object
+                    properties:
+                      database:
+                        type: string
+                        example: "ok"
+                      providers:
+                        type: string
+                        example: "ok"
+        '503':
+          description: Server is not ready (database unavailable, providers not loaded)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "not_ready"
+                  checks:
+                    type: object
+                    properties:
+                      database:
+                        type: string
+                        example: "error: connection failed"
+                      providers:
+                        type: string
+                        example: "ok"
+
+  /docs:
+    get:
+      summary: API documentation UI
+      description: Serves the Swagger UI for this API. Anonymous (no API key is required).
+      operationId: apiDocs
+      tags:
+        - System
+      security: []
+      responses:
+        '200':
+          description: Swagger UI HTML
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /openapi.yaml:
+    get:
+      summary: OpenAPI specification
+      description: Serves this OpenAPI contract as YAML. Anonymous (no API key is required).
+      operationId: openapiSpec
+      tags:
+        - System
+      security: []
+      responses:
+        '200':
+          description: OpenAPI specification
+          content:
+            application/x-yaml:
+              schema:
+                type: string
+        '500':
+          description: OpenAPI specification file not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "OpenAPI specification not found"
 
   /notifications:
     post:
@@ -110,6 +211,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/AuthUnavailable'
 
   /providers:
     get:
@@ -147,6 +252,10 @@ paths:
                     status: "disabled"
                     last_updated: "2025-11-02T15:00:00Z"
                     status_checked_at: "2025-11-03T10:00:15Z"
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/AuthUnavailable'
 
   /providers/{id}:
     get:
@@ -176,6 +285,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/AuthUnavailable'
 
 components:
   schemas:
@@ -318,12 +431,46 @@ components:
           example:
             field_name: "error description"
 
+    AuthError:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: string
+          description: Human-readable error message
+          example: "invalid or missing API key"
+
+  responses:
+    Unauthorized:
+      description: The X-API-Key header is missing or does not match an enabled key
+      headers:
+        WWW-Authenticate:
+          description: Names the accepted authentication scheme
+          schema:
+            type: string
+            example: X-API-Key
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AuthError'
+          example:
+            error: "invalid or missing API key"
+    AuthUnavailable:
+      description: No API keys are configured, so gated requests are refused (fail closed)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/AuthError'
+          example:
+            error: "no API keys configured; set AUTH_DISABLED=true for local development"
+
   securitySchemes:
     ApiKeyAuth:
       type: apiKey
       in: header
       name: X-API-Key
-      description: API key authentication (optional, for future use)
+      description: Shared-secret API key sent in the X-API-Key header. Required on every operation except the anonymous health, readiness, docs, and OpenAPI endpoints.
 
 tags:
   - name: System
