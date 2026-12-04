@@ -8,6 +8,7 @@ import (
 
 	"github.com/developertyrone/notimulti/internal/api"
 	"github.com/developertyrone/notimulti/internal/providers"
+	"github.com/developertyrone/notimulti/tests/testhelpers"
 )
 
 func TestHealthCheckReportsVersion(t *testing.T) {
@@ -22,7 +23,7 @@ func TestHealthCheckReportsVersion(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			registry := providers.NewRegistry()
-			router := api.SetupRouter(registry, nil, nil, tt.version)
+			router := api.SetupRouter(registry, nil, nil, tt.version, testhelpers.NewTestAuthStore(t), false)
 
 			w := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)

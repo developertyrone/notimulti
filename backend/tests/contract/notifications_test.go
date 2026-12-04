@@ -11,10 +11,11 @@ import (
 
 	"github.com/developertyrone/notimulti/internal/api"
 	"github.com/developertyrone/notimulti/internal/providers"
+	"github.com/developertyrone/notimulti/tests/testhelpers"
 )
 
 // setupTestRouter creates a test router with a mock registry
-func setupTestRouter() *httptest.Server {
+func setupTestRouter(t *testing.T) *httptest.Server {
 	registry := providers.NewRegistry()
 
 	// Note: We can only add Email provider in tests since Telegram requires valid token
@@ -31,7 +32,7 @@ func setupTestRouter() *httptest.Server {
 		mustRegisterProvider(registry, emailProvider)
 	}
 
-	router := api.SetupRouter(registry, nil, nil, "dev")
+	router := api.SetupRouter(registry, nil, nil, "dev", testhelpers.NewTestAuthStore(t), false)
 	return httptest.NewServer(router)
 }
 
@@ -55,7 +56,7 @@ func TestPostNotificationValidTelegram(t *testing.T) {
 }
 
 func TestPostNotificationValidEmail(t *testing.T) {
-	ts := setupTestRouter()
+	ts := setupTestRouter(t)
 	defer ts.Close()
 
 	payload := map[string]interface{}{
@@ -67,10 +68,7 @@ func TestPostNotificationValidEmail(t *testing.T) {
 	}
 
 	body, _ := json.Marshal(payload)
-	resp, err := http.Post(ts.URL+"/api/v1/notifications", "application/json", bytes.NewBuffer(body))
-	if err != nil {
-		t.Fatalf("Failed to make request: %v", err)
-	}
+	resp := testhelpers.DoAuthenticated(t, http.MethodPost, ts.URL+"/api/v1/notifications", bytes.NewBuffer(body))
 	defer closeBody(t, resp.Body)
 
 	if resp.StatusCode != http.StatusCreated {
@@ -88,7 +86,7 @@ func TestPostNotificationValidEmail(t *testing.T) {
 }
 
 func TestPostNotificationInvalidProvider(t *testing.T) {
-	ts := setupTestRouter()
+	ts := setupTestRouter(t)
 	defer ts.Close()
 
 	payload := map[string]interface{}{
@@ -98,10 +96,7 @@ func TestPostNotificationInvalidProvider(t *testing.T) {
 	}
 
 	body, _ := json.Marshal(payload)
-	resp, err := http.Post(ts.URL+"/api/v1/notifications", "application/json", bytes.NewBuffer(body))
-	if err != nil {
-		t.Fatalf("Failed to make request: %v", err)
-	}
+	resp := testhelpers.DoAuthenticated(t, http.MethodPost, ts.URL+"/api/v1/notifications", bytes.NewBuffer(body))
 	defer closeBody(t, resp.Body)
 
 	if resp.StatusCode != http.StatusNotFound {
@@ -119,7 +114,7 @@ func TestPostNotificationInvalidProvider(t *testing.T) {
 }
 
 func TestPostNotificationMissingRequiredFields(t *testing.T) {
-	ts := setupTestRouter()
+	ts := setupTestRouter(t)
 	defer ts.Close()
 
 	tests := []struct {
@@ -152,10 +147,7 @@ func TestPostNotificationMissingRequiredFields(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			body, _ := json.Marshal(tt.payload)
-			resp, err := http.Post(ts.URL+"/api/v1/notifications", "application/json", bytes.NewBuffer(body))
-			if err != nil {
-				t.Fatalf("Failed to make request: %v", err)
-			}
+			resp := testhelpers.DoAuthenticated(t, http.MethodPost, ts.URL+"/api/v1/notifications", bytes.NewBuffer(body))
 			defer closeBody(t, resp.Body)
 
 			if resp.StatusCode != http.StatusBadRequest {
@@ -175,7 +167,7 @@ func TestPostNotificationMissingRequiredFields(t *testing.T) {
 }
 
 func TestPostNotificationMessageExceeds4096Chars(t *testing.T) {
-	ts := setupTestRouter()
+	ts := setupTestRouter(t)
 	defer ts.Close()
 
 	// Create a message longer than 4096 characters
@@ -191,10 +183,7 @@ func TestPostNotificationMessageExceeds4096Chars(t *testing.T) {
 	}
 
 	body, _ := json.Marshal(payload)
-	resp, err := http.Post(ts.URL+"/api/v1/notifications", "application/json", bytes.NewBuffer(body))
-	if err != nil {
-		t.Fatalf("Failed to make request: %v", err)
-	}
+	resp := testhelpers.DoAuthenticated(t, http.MethodPost, ts.URL+"/api/v1/notifications", bytes.NewBuffer(body))
 	defer closeBody(t, resp.Body)
 
 	if resp.StatusCode != http.StatusBadRequest {
@@ -212,7 +201,7 @@ func TestPostNotificationMessageExceeds4096Chars(t *testing.T) {
 }
 
 func TestPostNotificationMetadataExceedsLimits(t *testing.T) {
-	ts := setupTestRouter()
+	ts := setupTestRouter(t)
 	defer ts.Close()
 
 	tests := []struct {
@@ -264,10 +253,7 @@ func TestPostNotificationMetadataExceedsLimits(t *testing.T) {
 			}
 
 			body, _ := json.Marshal(payload)
-			resp, err := http.Post(ts.URL+"/api/v1/notifications", "application/json", bytes.NewBuffer(body))
-			if err != nil {
-				t.Fatalf("Failed to make request: %v", err)
-			}
+			resp := testhelpers.DoAuthenticated(t, http.MethodPost, ts.URL+"/api/v1/notifications", bytes.NewBuffer(body))
 			defer closeBody(t, resp.Body)
 
 			if resp.StatusCode != http.StatusBadRequest {

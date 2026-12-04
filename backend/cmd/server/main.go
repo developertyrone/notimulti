@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/developertyrone/notimulti/internal/api"
+	"github.com/developertyrone/notimulti/internal/auth"
 	"github.com/developertyrone/notimulti/internal/config"
 	"github.com/developertyrone/notimulti/internal/logging"
 	"github.com/developertyrone/notimulti/internal/providers"
@@ -86,6 +88,29 @@ func main() {
 	configDir := os.Getenv("CONFIG_DIR")
 	if configDir == "" {
 		configDir = "/app/configs" // Default for container
+	}
+
+	// Load API keys. Fail closed: zero keys refuses API requests unless the
+	// operator explicitly disables authentication for local development.
+	authDisabled, err := auth.DisabledFromValue(os.Getenv("AUTH_DISABLED"))
+	if err != nil {
+		logger.Warn("Invalid AUTH_DISABLED value; authentication remains enabled",
+			"value", os.Getenv("AUTH_DISABLED"),
+			"error", err)
+	}
+
+	keyStore := auth.NewStore(filepath.Join(configDir, auth.KeyFileName), logger)
+	if err := keyStore.Reload(); err != nil {
+		logger.Error("API key file could not be loaded; API requests will be refused",
+			"key_file", keyStore.Path(),
+			"error", err)
+	}
+	if authDisabled {
+		logger.Warn("AUTH_DISABLED is enabled: API authentication is disabled; all requests are accepted without a key",
+			"key_file", keyStore.Path())
+	} else if keyStore.Count() == 0 {
+		logger.Error("No API keys configured; gated API requests will be refused with 503 until a key is added or AUTH_DISABLED=true",
+			"key_file", keyStore.Path())
 	}
 
 	loader := config.NewLoader(configDir)
@@ -177,11 +202,12 @@ func main() {
 		logger.Error("Failed to initialize configuration watcher", "error", err)
 		os.Exit(1)
 	}
+	watcher.SetKeyReloader(keyStore)
 	watcher.Start()
 	logger.Info("Configuration watcher started", "directory", configDir)
 
 	// Setup API router and serve frontend from built assets (copied into /app/cmd/server/dist)
-	router := api.SetupRouter(registry, notifLogger, repo, Version)
+	router := api.SetupRouter(registry, notifLogger, repo, Version, keyStore, authDisabled)
 	api.ServeFrontendFromDisk(router, "./cmd/server/dist")
 
 	// Get server port

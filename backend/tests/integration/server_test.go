@@ -14,6 +14,7 @@ import (
 	"github.com/developertyrone/notimulti/internal/api"
 	"github.com/developertyrone/notimulti/internal/providers"
 	"github.com/developertyrone/notimulti/internal/storage"
+	"github.com/developertyrone/notimulti/tests/testhelpers"
 	_ "github.com/mattn/go-sqlite3"
 )
 
@@ -107,7 +108,7 @@ func setupTestServer(t *testing.T) (*http.Server, *providers.Registry, *sql.DB, 
 	}
 
 	// Setup router with nil repository (not testing history in this test)
-	router := api.SetupRouter(registry, logger, nil, "dev")
+	router := api.SetupRouter(registry, logger, nil, "dev", testhelpers.NewTestAuthStore(t), false)
 
 	// Create HTTP server
 	server := &http.Server{
@@ -175,10 +176,7 @@ func TestServer_GetProviders(t *testing.T) {
 	_, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
-	resp, err := http.Get(testBaseURL + "/api/v1/providers")
-	if err != nil {
-		t.Fatalf("Failed to make providers request: %v", err)
-	}
+	resp := testhelpers.DoAuthenticated(t, http.MethodGet, testBaseURL+"/api/v1/providers", nil)
 	defer closeResponseBody(t, resp.Body)
 
 	if resp.StatusCode != http.StatusOK {
@@ -206,10 +204,7 @@ func TestServer_GetProviderByID(t *testing.T) {
 	_, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
-	resp, err := http.Get(testBaseURL + "/api/v1/providers/test-1")
-	if err != nil {
-		t.Fatalf("Failed to make provider request: %v", err)
-	}
+	resp := testhelpers.DoAuthenticated(t, http.MethodGet, testBaseURL+"/api/v1/providers/test-1", nil)
 	defer func() {
 		if err := resp.Body.Close(); err != nil {
 			t.Fatalf("Failed to close response body: %v", err)
@@ -238,10 +233,7 @@ func TestServer_GetProviderByID_NotFound(t *testing.T) {
 	_, _, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
-	resp, err := http.Get(testBaseURL + "/api/v1/providers/nonexistent")
-	if err != nil {
-		t.Fatalf("Failed to make provider request: %v", err)
-	}
+	resp := testhelpers.DoAuthenticated(t, http.MethodGet, testBaseURL+"/api/v1/providers/nonexistent", nil)
 	defer closeResponseBody(t, resp.Body)
 
 	if resp.StatusCode != http.StatusNotFound {
@@ -278,14 +270,7 @@ func TestServer_SendNotification_Success(t *testing.T) {
 	}
 	jsonBody, _ := json.Marshal(reqBody)
 
-	resp, err := http.Post(
-		testBaseURL+"/api/v1/notifications",
-		"application/json",
-		bytes.NewBuffer(jsonBody),
-	)
-	if err != nil {
-		t.Fatalf("Failed to make notification request: %v", err)
-	}
+	resp := testhelpers.DoAuthenticated(t, http.MethodPost, testBaseURL+"/api/v1/notifications", bytes.NewBuffer(jsonBody))
 	defer func() {
 		if err := resp.Body.Close(); err != nil {
 			t.Fatalf("Failed to close response body: %v", err)
@@ -365,14 +350,7 @@ func TestServer_SendNotification_InvalidProvider(t *testing.T) {
 	}
 	jsonBody, _ := json.Marshal(reqBody)
 
-	resp, err := http.Post(
-		testBaseURL+"/api/v1/notifications",
-		"application/json",
-		bytes.NewBuffer(jsonBody),
-	)
-	if err != nil {
-		t.Fatalf("Failed to make notification request: %v", err)
-	}
+	resp := testhelpers.DoAuthenticated(t, http.MethodPost, testBaseURL+"/api/v1/notifications", bytes.NewBuffer(jsonBody))
 	defer closeResponseBody(t, resp.Body)
 
 	if resp.StatusCode != http.StatusNotFound {
@@ -390,14 +368,7 @@ func TestServer_SendNotification_MissingFields(t *testing.T) {
 	}
 	jsonBody, _ := json.Marshal(reqBody)
 
-	resp, err := http.Post(
-		testBaseURL+"/api/v1/notifications",
-		"application/json",
-		bytes.NewBuffer(jsonBody),
-	)
-	if err != nil {
-		t.Fatalf("Failed to make notification request: %v", err)
-	}
+	resp := testhelpers.DoAuthenticated(t, http.MethodPost, testBaseURL+"/api/v1/notifications", bytes.NewBuffer(jsonBody))
 	defer closeResponseBody(t, resp.Body)
 
 	if resp.StatusCode != http.StatusBadRequest {
@@ -487,17 +458,13 @@ func TestServer_ConcurrentRequests(t *testing.T) {
 			}
 			jsonBody, _ := json.Marshal(reqBody)
 
-			resp, err := http.Post(
-				testBaseURL+"/api/v1/notifications",
-				"application/json",
-				bytes.NewBuffer(jsonBody),
-			)
+			req, err := testhelpers.NewAuthenticatedRequest(http.MethodPost, testBaseURL+"/api/v1/notifications", bytes.NewBuffer(jsonBody))
 			if err != nil {
+				t.Logf("Request %d failed to build: %v", id, err)
+			} else if resp, err := http.DefaultClient.Do(req); err != nil {
 				t.Logf("Request %d failed: %v", id, err)
-			} else {
-				if err := resp.Body.Close(); err != nil {
-					t.Logf("Request %d failed to close body: %v", id, err)
-				}
+			} else if err := resp.Body.Close(); err != nil {
+				t.Logf("Request %d failed to close body: %v", id, err)
 			}
 			done <- true
 		}(i)
