@@ -607,6 +607,12 @@ components:
           nullable: true
           description: When notification was successfully delivered
           example: "2025-11-06T10:30:02Z"
+        next_attempt_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the durable queue may next attempt delivery
+          example: "2025-11-06T10:30:00Z"
         is_test:
           type: boolean
           description: Whether this was a test notification
