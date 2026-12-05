@@ -15,6 +15,8 @@ services:
       - DB_PATH=/app/data/notifications.db
       - LOG_RETENTION_DAYS=90
       - QUEUE_WORKERS=4
+      - QUEUE_MAX_ATTEMPTS=3
+      - QUEUE_MAX_AGE=1h
     
     volumes:
       # Mount local configs directory (read-only)

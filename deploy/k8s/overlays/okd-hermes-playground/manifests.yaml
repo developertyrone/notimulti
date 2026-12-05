@@ -53,6 +53,8 @@ spec:
         - {name: STATUS_REFRESH_SECONDS, value: "30"}
         - {name: LOG_RETENTION_DAYS, value: "90"}
         - {name: QUEUE_WORKERS, value: "4"}
+        - {name: QUEUE_MAX_ATTEMPTS, value: "3"}
+        - {name: QUEUE_MAX_AGE, value: "1h"}
         livenessProbe:
           httpGet: {path: /api/v1/health, port: http}
           initialDelaySeconds: 10

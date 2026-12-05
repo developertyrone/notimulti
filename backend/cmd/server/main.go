@@ -184,16 +184,30 @@ func main() {
 	// into a fixed worker pool. Queue pressure degrades throughput, never
 	// acceptance; undelivered rows remain for the scheduler.
 	queueWorkers := queueWorkersFromEnv(logger)
+	queueMaxAttempts := queueMaxAttemptsFromEnv(logger)
+	queueMaxAge := queueMaxAgeFromEnv(logger)
 	pipeline := delivery.NewPipeline(registry, repo, delivery.Options{
 		Workers:  queueWorkers,
 		Capacity: delivery.DefaultQueueCapacity,
 		Logger:   logger,
+		Retry: delivery.RetryPolicy{
+			MaxAttempts: queueMaxAttempts,
+			MaxAge:      queueMaxAge,
+		},
 	})
 	pipeline.Start(context.Background())
 	defer pipeline.Stop()
 	logger.Info("Delivery pipeline started",
 		"workers", queueWorkers,
-		"queue_capacity", delivery.DefaultQueueCapacity)
+		"queue_capacity", delivery.DefaultQueueCapacity,
+		"max_attempts", queueMaxAttempts,
+		"max_age", queueMaxAge)
+
+	// Resume work left behind by the previous process. Stale rows are expired
+	// and due rows are enqueued; the counts are logged by Recover.
+	if _, err := pipeline.Recover(context.Background()); err != nil {
+		logger.Error("Delivery recovery failed", "error", err)
+	}
 
 	// Keep the registry's cached provider statuses fresh in the background.
 	statusRefreshSeconds := statusRefreshSecondsFromEnv(logger)
@@ -418,6 +432,44 @@ func queueWorkersFromEnv(logger *slog.Logger) int {
 	}
 
 	return workers
+}
+
+// queueMaxAttemptsFromEnv reads QUEUE_MAX_ATTEMPTS, defaulting to 3 when unset
+// or invalid. The value is the total number of sends for one notification.
+func queueMaxAttemptsFromEnv(logger *slog.Logger) int {
+	raw := os.Getenv("QUEUE_MAX_ATTEMPTS")
+	if raw == "" {
+		return delivery.DefaultMaxAttempts
+	}
+
+	attempts, err := strconv.Atoi(raw)
+	if err != nil || attempts < 1 {
+		logger.Warn("Invalid QUEUE_MAX_ATTEMPTS; using default",
+			"value", raw,
+			"default", delivery.DefaultMaxAttempts)
+		return delivery.DefaultMaxAttempts
+	}
+
+	return attempts
+}
+
+// queueMaxAgeFromEnv reads QUEUE_MAX_AGE as a Go duration, defaulting to 1h
+// when unset, invalid, or non-positive.
+func queueMaxAgeFromEnv(logger *slog.Logger) time.Duration {
+	raw := os.Getenv("QUEUE_MAX_AGE")
+	if raw == "" {
+		return delivery.DefaultMaxAge
+	}
+
+	age, err := time.ParseDuration(raw)
+	if err != nil || age <= 0 {
+		logger.Warn("Invalid QUEUE_MAX_AGE; using default",
+			"value", raw,
+			"default", delivery.DefaultMaxAge)
+		return delivery.DefaultMaxAge
+	}
+
+	return age
 }
 
 // statusRefresher is the slice of the provider registry the refresh loop

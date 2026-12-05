@@ -21,12 +21,7 @@ func TestTelegramProviderSendAndTest(t *testing.T) {
 		case strings.Contains(r.URL.Path, "getMe"):
 			writeTelegramResponse(t, w, `{"ok":true,"result":{"id":1,"is_bot":true,"first_name":"Unit","username":"unit_bot"}}`)
 		case strings.Contains(r.URL.Path, "sendMessage"):
-			attempt := atomic.AddInt32(&sendAttempts, 1)
-			if attempt == 1 {
-				w.WriteHeader(http.StatusTooManyRequests)
-				writeTelegramResponse(t, w, `{"ok":false,"error_code":429,"parameters":{"retry_after":1},"description":"Too Many Requests"}`)
-				return
-			}
+			atomic.AddInt32(&sendAttempts, 1)
 			writeTelegramResponse(t, w, `{"ok":true,"result":{"message_id":42}}`)
 		default:
 			writeTelegramResponse(t, w, `{"ok":true}`)
@@ -60,8 +55,8 @@ func TestTelegramProviderSendAndTest(t *testing.T) {
 	if err := provider.Send(context.Background(), notification); err != nil {
 		t.Fatalf("expected send to succeed, got %v", err)
 	}
-	if atomic.LoadInt32(&sendAttempts) < 2 {
-		t.Fatalf("expected retry logic to run at least once")
+	if got := atomic.LoadInt32(&sendAttempts); got != 1 {
+		t.Fatalf("send attempts = %d after one Send call, want 1", got)
 	}
 
 	status := provider.GetStatus()

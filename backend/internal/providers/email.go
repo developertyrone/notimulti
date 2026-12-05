@@ -19,7 +19,6 @@ const (
 	// emailDefaultTimeout matches gomail's historical 10s dial timeout; it now
 	// bounds the whole send (dial, TLS, AUTH and DATA).
 	emailDefaultTimeout = 10 * time.Second
-	emailMaxAttempts    = 3
 	emailTLSPort        = 465
 )
 
@@ -69,24 +68,24 @@ func NewEmailProvider(id string, config *EmailConfig) (*EmailProvider, error) {
 // Send sends a notification via SMTP email with retry logic
 func (ep *EmailProvider) Send(ctx context.Context, notification *Notification) error {
 	if notification == nil {
-		return fmt.Errorf("notification cannot be nil")
+		return fmt.Errorf("%w: notification cannot be nil", ErrNonRetryable)
 	}
 
 	if notification.Recipient == "" {
-		return fmt.Errorf("recipient email cannot be empty")
+		return fmt.Errorf("%w: recipient email cannot be empty", ErrNonRetryable)
 	}
 
 	// Validate email format
 	if !isValidEmail(notification.Recipient) {
-		return fmt.Errorf("invalid email format: %s", notification.Recipient)
+		return fmt.Errorf("%w: invalid email format: %s", ErrNonRetryable, notification.Recipient)
 	}
 
 	message := mail.NewMsg()
 	if err := message.From(ep.config.From); err != nil {
-		return fmt.Errorf("invalid from address: %w", err)
+		return fmt.Errorf("%w: invalid from address: %w", ErrNonRetryable, err)
 	}
 	if err := message.To(notification.Recipient); err != nil {
-		return fmt.Errorf("invalid recipient address: %w", err)
+		return fmt.Errorf("%w: invalid recipient address: %w", ErrNonRetryable, err)
 	}
 
 	if notification.Subject != "" {
@@ -97,53 +96,40 @@ func (ep *EmailProvider) Send(ctx context.Context, notification *Notification) e
 
 	message.SetBodyString(mail.TypeTextPlain, notification.Message)
 
-	// Bound the whole send (attempts and backoff) by the configured timeout.
-	// DialAndSendWithContext uses this deadline for the dial/TLS/AUTH phases;
-	// the client's connection timeout (the same value) bounds DATA.
+	// Bound this single attempt by the configured timeout. Retrying is owned by
+	// the durable delivery queue, which stores the next attempt time; Send must
+	// never sleep or loop, or one attempt would consume the whole budget.
 	sendCtx, cancel := context.WithTimeout(ctx, ep.timeout)
 	defer cancel()
 
-	// Retry logic with exponential backoff: 1s, 2s (the 4s slot is kept for
-	// the documented 1s/2s/4s schedule but is not reached with three attempts).
-	backoff := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
-	var lastErr error
-
-	for attempt := 0; attempt < emailMaxAttempts; attempt++ {
-		if err := sendCtx.Err(); err != nil {
-			return fmt.Errorf("context cancelled: %w", err)
-		}
-
-		err := ep.client.DialAndSendWithContext(sendCtx, message)
-		if err == nil {
-			return nil
-		}
-
-		// When the bounded send hits its deadline, surface the context error
-		// (rather than go-mail's generic i/o timeout) so callers can detect it.
-		if ctxErr := sendCtx.Err(); ctxErr != nil {
-			return fmt.Errorf("send timed out: %w", ctxErr)
-		}
-
-		lastErr = err
-
-		// Check if error is retryable
-		if !isRetryableEmailError(err) {
-			return fmt.Errorf("non-retryable error: %w", err)
-		}
-
-		// Sleep with exponential backoff if not the last attempt
-		if attempt < emailMaxAttempts-1 {
-			timer := time.NewTimer(backoff[attempt])
-			select {
-			case <-timer.C:
-			case <-sendCtx.Done():
-				timer.Stop()
-				return fmt.Errorf("context cancelled during retry: %w", sendCtx.Err())
-			}
-		}
+	err := ep.client.DialAndSendWithContext(sendCtx, message)
+	if err == nil {
+		return nil
 	}
 
-	return fmt.Errorf("failed after 3 retries: %w", lastErr)
+	// The caller cancelled (for example during shutdown): surface its context
+	// error so the pipeline can leave the row resumable.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("context cancelled: %w", ctxErr)
+	}
+
+	// The provider's own deadline is transient; the durable retry policy owns
+	// the next attempt.
+	if ctxErr := sendCtx.Err(); ctxErr != nil {
+		return fmt.Errorf("send timed out: %w", ctxErr)
+	}
+	// The client's connection timeout equals the send deadline and can fire a
+	// moment before the context deadline becomes observable. Surface it as the
+	// deadline it represents so callers classify it consistently.
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return fmt.Errorf("send timed out: %w", context.DeadlineExceeded)
+	}
+
+	if !isRetryableEmailError(err) {
+		return fmt.Errorf("%w: %w", ErrNonRetryable, err)
+	}
+	return err
 }
 
 // GetStatus returns the current status of the provider.

@@ -2,7 +2,7 @@ package unit
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"runtime"
@@ -115,7 +115,7 @@ func TestPipelineRecordsFailedOutcome(t *testing.T) {
 		IDFunc:   func() string { return "email-transition" },
 		TypeFunc: func() string { return "email" },
 		SendFunc: func(context.Context, *providers.Notification) error {
-			return errors.New("smtp is down")
+			return fmt.Errorf("%w: smtp auth rejected", providers.ErrNonRetryable)
 		},
 	})
 
@@ -137,8 +137,8 @@ func TestPipelineRecordsFailedOutcome(t *testing.T) {
 	if entry.Attempts != 1 {
 		t.Errorf("attempts = %d, want 1", entry.Attempts)
 	}
-	if entry.ErrorMessage.String != "smtp is down" {
-		t.Errorf("error_message = %q, want %q", entry.ErrorMessage.String, "smtp is down")
+	if entry.ErrorMessage.String != "non-retryable error: smtp auth rejected" {
+		t.Errorf("error_message = %q, want the non-retryable provider error", entry.ErrorMessage.String)
 	}
 	if entry.DeliveredAt.Valid {
 		t.Errorf("delivered_at = %+v, want NULL on failure", entry.DeliveredAt)

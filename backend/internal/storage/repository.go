@@ -232,6 +232,87 @@ func (r *Repository) MarkNotificationFailed(ctx context.Context, id int64, error
 	return affected == 1, nil
 }
 
+// MarkNotificationRetrying applies the compare-and-set transition to retrying
+// with the next attempt time and the error that caused the retry. It increments
+// attempts, so the count reflects every send made, and clears delivered_at.
+// The boolean reports whether the row moved; false means the row was already
+// terminal or missing.
+func (r *Repository) MarkNotificationRetrying(ctx context.Context, id int64, nextAttemptAt time.Time, errorMessage string) (bool, error) {
+	result, err := r.db.ExecContext(ctx, `UPDATE notification_logs
+		SET status = ?, error_message = ?, next_attempt_at = ?, delivered_at = NULL,
+			attempts = attempts + 1
+		WHERE id = ? AND status IN (?, ?)`,
+		StatusRetrying, errorMessage, nextAttemptAt, id, StatusPending, StatusRetrying)
+	if err != nil {
+		return false, fmt.Errorf("mark notification %d retrying: %w", id, err)
+	}
+
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("mark notification %d retrying: rows affected: %w", id, err)
+	}
+	return affected == 1, nil
+}
+
+// DueNotificationIDs returns the ids of unfinished notifications whose next
+// attempt time has arrived and whose age is within the maximum age window. A
+// legacy pending row with no schedule is treated as due, so recovery cannot
+// strand work created before next_attempt_at existed. Rows are returned in
+// schedule order, oldest first, bounded by limit.
+func (r *Repository) DueNotificationIDs(ctx context.Context, now, createdAfter time.Time, limit int) ([]int64, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+
+	rows, err := r.db.QueryContext(ctx, `SELECT id FROM notification_logs
+		WHERE status IN (?, ?)
+			AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+			AND created_at >= ?
+		ORDER BY next_attempt_at, id
+		LIMIT ?`,
+		StatusPending, StatusRetrying, now, createdAfter, limit)
+	if err != nil {
+		return nil, fmt.Errorf("select due notifications: %w", err)
+	}
+	defer func() {
+		_ = rows.Close()
+	}()
+
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan due notification: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate due notifications: %w", err)
+	}
+
+	return ids, nil
+}
+
+// ExpireUnfinishedNotifications marks unfinished notifications older than the
+// cutoff as failed with the given reason, instead of replaying stale work. It
+// does not increment attempts: expiry is not a delivery attempt. The terminal
+// rows it writes are excluded from later expiry runs.
+func (r *Repository) ExpireUnfinishedNotifications(ctx context.Context, cutoff time.Time, reason string) (int64, error) {
+	result, err := r.db.ExecContext(ctx, `UPDATE notification_logs
+		SET status = ?, error_message = ?, next_attempt_at = NULL
+		WHERE status IN (?, ?) AND created_at < ?`,
+		StatusFailed, reason, StatusPending, StatusRetrying, cutoff)
+	if err != nil {
+		return 0, fmt.Errorf("expire unfinished notifications: %w", err)
+	}
+
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("expire unfinished notifications: rows affected: %w", err)
+	}
+	return affected, nil
+}
+
 // buildHistoryQuery constructs the SQL query with filters
 func (r *Repository) buildHistoryQuery(filters HistoryFilters) (string, []interface{}) {
 	query := `SELECT ` + notificationLogColumns + ` FROM notification_logs WHERE 1=1`
