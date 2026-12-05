@@ -1,0 +1,223 @@
+package delivery
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/developertyrone/notimulti/internal/providers"
+	"github.com/developertyrone/notimulti/internal/storage"
+)
+
+// ProviderRegistry resolves a provider instance by id.
+type ProviderRegistry interface {
+	Get(id string) (providers.Provider, error)
+}
+
+// NotificationStore is the persistence surface the delivery workers need.
+type NotificationStore interface {
+	GetNotificationByID(id int) (*storage.NotificationLogEntry, error)
+	MarkNotificationSent(ctx context.Context, id int64, deliveredAt time.Time) (bool, error)
+	MarkNotificationFailed(ctx context.Context, id int64, errorMessage string) (bool, error)
+}
+
+// Options configures a Pipeline. Zero values select the documented defaults.
+type Options struct {
+	Workers  int
+	Capacity int
+	Logger   *slog.Logger
+}
+
+// Pipeline couples a bounded queue with a fixed worker pool. Persisted
+// notification ids are enqueued after the insert commits; workers resolve the
+// provider, send, and record the terminal outcome.
+type Pipeline struct {
+	queue    *Queue
+	registry ProviderRegistry
+	store    NotificationStore
+	workers  int
+	logger   *slog.Logger
+
+	mu      sync.Mutex
+	cancel  context.CancelFunc
+	started bool
+	wg      sync.WaitGroup
+}
+
+// NewPipeline builds a pipeline. It does not start any goroutines until Start
+// is called.
+func NewPipeline(registry ProviderRegistry, store NotificationStore, opts Options) *Pipeline {
+	workers := opts.Workers
+	if workers <= 0 {
+		workers = DefaultWorkers
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	return &Pipeline{
+		queue:    NewQueue(opts.Capacity),
+		registry: registry,
+		store:    store,
+		workers:  workers,
+		logger:   logger,
+	}
+}
+
+// Enqueue offers a notification id for delivery without blocking. It reports
+// false when the in-memory buffer is full; the notification stays persisted
+// and is picked up by the scheduler's due-scan instead.
+func (p *Pipeline) Enqueue(id int64) bool {
+	return p.queue.Enqueue(id)
+}
+
+// Start launches the worker pool. Workers stop when ctx is cancelled or Stop
+// is called.
+func (p *Pipeline) Start(ctx context.Context) {
+	p.mu.Lock()
+	if p.started {
+		p.mu.Unlock()
+		return
+	}
+	p.started = true
+	ctx, cancel := context.WithCancel(ctx)
+	p.cancel = cancel
+	p.mu.Unlock()
+
+	for i := 0; i < p.workers; i++ {
+		p.wg.Add(1)
+		go p.worker(ctx)
+	}
+}
+
+// Stop cancels the workers and waits for them to exit. Work still queued stays
+// persisted for the next boot or scheduler pass; this is not a drain.
+func (p *Pipeline) Stop() {
+	p.mu.Lock()
+	cancel := p.cancel
+	p.started = false
+	p.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	p.wg.Wait()
+}
+
+func (p *Pipeline) worker(ctx context.Context) {
+	defer p.wg.Done()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case id := <-p.queue.receive():
+			p.deliver(ctx, id)
+		}
+	}
+}
+
+func (p *Pipeline) deliver(ctx context.Context, id int64) {
+	logger := p.logger.With("notification_id", id)
+
+	entry, err := p.store.GetNotificationByID(int(id))
+	if err != nil {
+		logger.Error("failed to load notification for delivery", "error", err)
+		return
+	}
+	if entry == nil {
+		logger.Error("notification for delivery not found")
+		return
+	}
+	if entry.Status != storage.StatusPending && entry.Status != storage.StatusRetrying {
+		logger.Debug("skipping notification in a terminal state", "status", entry.Status)
+		return
+	}
+
+	notification, err := notificationFromEntry(entry)
+	if err != nil {
+		p.recordFailure(ctx, logger, id, entry.ProviderID, err)
+		return
+	}
+
+	provider, err := p.registry.Get(entry.ProviderID)
+	if err != nil || provider == nil {
+		if err == nil {
+			err = fmt.Errorf("provider not registered")
+		}
+		p.recordFailure(ctx, logger, id, entry.ProviderID,
+			fmt.Errorf("resolve provider %s: %w", entry.ProviderID, err))
+		return
+	}
+
+	// Providers apply their own configured timeout to the send.
+	sendErr := provider.Send(ctx, notification)
+	if ctx.Err() != nil {
+		// Shutdown interrupted the attempt: leave the row pending so recovery
+		// owns it rather than recording a failure caused by our own stop.
+		logger.Warn("delivery interrupted; notification remains pending", "error", sendErr)
+		return
+	}
+	if sendErr != nil {
+		p.recordFailure(ctx, logger, id, entry.ProviderID, sendErr)
+		return
+	}
+
+	applied, err := p.store.MarkNotificationSent(ctx, id, time.Now())
+	if err != nil {
+		logger.Error("failed to record delivery outcome",
+			"provider_id", entry.ProviderID,
+			"error", err)
+		return
+	}
+	if !applied {
+		logger.Warn("delivery transition lost; notification was already terminal",
+			"provider_id", entry.ProviderID)
+		return
+	}
+
+	logger.Info("notification delivered", "provider_id", entry.ProviderID)
+}
+
+func (p *Pipeline) recordFailure(ctx context.Context, logger *slog.Logger, id int64, providerID string, sendErr error) {
+	applied, err := p.store.MarkNotificationFailed(ctx, id, sendErr.Error())
+	if err != nil {
+		logger.Error("failed to record delivery failure",
+			"provider_id", providerID,
+			"error", err)
+		return
+	}
+	if !applied {
+		logger.Warn("delivery transition lost; notification was already terminal",
+			"provider_id", providerID)
+		return
+	}
+
+	logger.Warn("notification delivery failed",
+		"provider_id", providerID,
+		"error", sendErr)
+}
+
+// notificationFromEntry rebuilds the provider-facing notification from its
+// persisted row.
+func notificationFromEntry(entry *storage.NotificationLogEntry) (*providers.Notification, error) {
+	notification := &providers.Notification{
+		ProviderID: entry.ProviderID,
+		Recipient:  entry.Recipient,
+		Message:    entry.Message,
+		Priority:   entry.Priority,
+	}
+	if entry.Subject.Valid {
+		notification.Subject = entry.Subject.String
+	}
+	if entry.Metadata.Valid && entry.Metadata.String != "" {
+		if err := json.Unmarshal([]byte(entry.Metadata.String), &notification.Metadata); err != nil {
+			return nil, fmt.Errorf("decode notification metadata: %w", err)
+		}
+	}
+	return notification, nil
+}
