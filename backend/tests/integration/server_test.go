@@ -70,7 +70,7 @@ func (tp *testProvider) Test(ctx context.Context) error {
 	return nil
 }
 
-func setupTestServer(t *testing.T) (*http.Server, *providers.Registry, *sql.DB, *storage.NotificationLogger, func()) {
+func setupTestServer(t *testing.T) (*http.Server, *providers.Registry, *sql.DB, func()) {
 	// Setup test database
 	dbPath := "./test_server.db"
 	if err := os.Remove(dbPath); err != nil && !os.IsNotExist(err) {
@@ -85,12 +85,6 @@ func setupTestServer(t *testing.T) (*http.Server, *providers.Registry, *sql.DB, 
 	// Initialize schema
 	if _, err := db.Exec(storage.Schema); err != nil {
 		t.Fatalf("Failed to create schema: %v", err)
-	}
-
-	// Create notification logger
-	logger, err := storage.NewNotificationLogger(db)
-	if err != nil {
-		t.Fatalf("Failed to create notification logger: %v", err)
 	}
 
 	// Create provider registry with test provider
@@ -110,7 +104,7 @@ func setupTestServer(t *testing.T) (*http.Server, *providers.Registry, *sql.DB, 
 
 	// The send handler persists synchronously, so every request needs a real
 	// repository rather than the old nil placeholder.
-	router := api.SetupRouter(registry, logger, storage.NewRepository(db), "dev", testhelpers.NewTestAuthStore(t), false)
+	router := api.SetupRouter(registry, storage.NewRepository(db), nil, "dev", testhelpers.NewTestAuthStore(t), false)
 
 	// Create HTTP server
 	server := &http.Server{
@@ -135,9 +129,6 @@ func setupTestServer(t *testing.T) (*http.Server, *providers.Registry, *sql.DB, 
 		if err := server.Shutdown(ctx); err != nil {
 			t.Fatalf("Failed to shut down server: %v", err)
 		}
-		if err := logger.Close(); err != nil {
-			t.Fatalf("Failed to close notification logger: %v", err)
-		}
 		if err := db.Close(); err != nil {
 			t.Fatalf("Failed to close database: %v", err)
 		}
@@ -146,11 +137,11 @@ func setupTestServer(t *testing.T) (*http.Server, *providers.Registry, *sql.DB, 
 		}
 	}
 
-	return server, registry, db, logger, cleanup
+	return server, registry, db, cleanup
 }
 
 func TestServer_HealthCheck(t *testing.T) {
-	_, _, _, _, cleanup := setupTestServer(t)
+	_, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
 	resp, err := http.Get(testBaseURL + "/api/v1/health")
@@ -175,7 +166,7 @@ func TestServer_HealthCheck(t *testing.T) {
 }
 
 func TestServer_GetProviders(t *testing.T) {
-	_, _, _, _, cleanup := setupTestServer(t)
+	_, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
 	resp := testhelpers.DoAuthenticated(t, http.MethodGet, testBaseURL+"/api/v1/providers", nil)
@@ -203,7 +194,7 @@ func TestServer_GetProviders(t *testing.T) {
 }
 
 func TestServer_GetProviderByID(t *testing.T) {
-	_, _, _, _, cleanup := setupTestServer(t)
+	_, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
 	resp := testhelpers.DoAuthenticated(t, http.MethodGet, testBaseURL+"/api/v1/providers/test-1", nil)
@@ -232,7 +223,7 @@ func TestServer_GetProviderByID(t *testing.T) {
 }
 
 func TestServer_GetProviderByID_NotFound(t *testing.T) {
-	_, _, _, _, cleanup := setupTestServer(t)
+	_, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
 	resp := testhelpers.DoAuthenticated(t, http.MethodGet, testBaseURL+"/api/v1/providers/nonexistent", nil)
@@ -244,7 +235,7 @@ func TestServer_GetProviderByID_NotFound(t *testing.T) {
 }
 
 func TestServer_SendNotification_Success(t *testing.T) {
-	_, _, db, _, cleanup := setupTestServer(t)
+	_, _, db, cleanup := setupTestServer(t)
 	defer cleanup()
 
 	// Prepare request
@@ -316,7 +307,7 @@ func TestServer_SendNotification_Success(t *testing.T) {
 }
 
 func TestServer_SendNotification_InvalidProvider(t *testing.T) {
-	_, _, _, _, cleanup := setupTestServer(t)
+	_, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
 	reqBody := map[string]interface{}{
@@ -335,7 +326,7 @@ func TestServer_SendNotification_InvalidProvider(t *testing.T) {
 }
 
 func TestServer_SendNotification_MissingFields(t *testing.T) {
-	_, _, _, _, cleanup := setupTestServer(t)
+	_, _, _, cleanup := setupTestServer(t)
 	defer cleanup()
 
 	reqBody := map[string]interface{}{
@@ -353,7 +344,7 @@ func TestServer_SendNotification_MissingFields(t *testing.T) {
 }
 
 func TestServer_GracefulShutdown(t *testing.T) {
-	server, registry, db, _, _ := setupTestServer(t)
+	server, registry, db, _ := setupTestServer(t)
 
 	// Verify server is running
 	resp, err := http.Get(testBaseURL + "/api/v1/health")
@@ -405,7 +396,7 @@ func closeResponseBody(t *testing.T, closer io.Closer) {
 }
 
 func TestServer_ConcurrentRequests(t *testing.T) {
-	_, _, db, _, cleanup := setupTestServer(t)
+	_, _, db, cleanup := setupTestServer(t)
 	defer cleanup()
 
 	// Send 10 concurrent notifications

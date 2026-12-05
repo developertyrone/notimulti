@@ -38,10 +38,17 @@ type HealthResponse struct {
 	Timestamp time.Time `json:"timestamp"`
 }
 
+// NotificationQueue accepts persisted notification ids for asynchronous
+// delivery. Enqueue must not block; false means the buffer is full and the
+// caller leaves the notification for the scheduler's due-scan.
+type NotificationQueue interface {
+	Enqueue(id int64) bool
+}
+
 // HandleSendNotification handles POST /api/v1/notifications. The notification
 // row is committed synchronously before the 201 is written; delivery is owned
 // by the durable queue, not by this request.
-func HandleSendNotification(registry *providers.Registry, repo *storage.Repository) gin.HandlerFunc {
+func HandleSendNotification(registry *providers.Registry, repo *storage.Repository, queue NotificationQueue) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req NotificationRequest
 
@@ -96,6 +103,15 @@ func HandleSendNotification(registry *providers.Registry, repo *storage.Reposito
 				"error": "failed to persist notification",
 			})
 			return
+		}
+
+		// Queue pressure never rejects a request: the row is already durable,
+		// so a full buffer simply defers delivery to the scheduler's due-scan.
+		if queue != nil && !queue.Enqueue(id) {
+			logging.LogWithContext(c.Request.Context()).Warn("Delivery queue full; notification remains pending for the scheduler",
+				"notification_id", id,
+				"provider_id", req.ProviderID,
+			)
 		}
 
 		c.JSON(http.StatusCreated, NotificationResponse{
@@ -341,7 +357,7 @@ func HandleReadinessCheck(registry *providers.Registry, repo *storage.Repository
 }
 
 // HandleTestProvider handles POST /api/v1/providers/:id/test (T053)
-func HandleTestProvider(registry *providers.Registry, logger *storage.NotificationLogger) gin.HandlerFunc {
+func HandleTestProvider(registry *providers.Registry, repo *storage.Repository) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := c.Param("id")
 
@@ -417,32 +433,30 @@ func HandleTestProvider(registry *providers.Registry, logger *storage.Notificati
 
 		logStatus := storage.StatusSent
 		logError := ""
-		deliveredAt := testedAt.Format(time.RFC3339)
+		deliveredAt := testedAt
 
 		if testErr != nil {
 			logStatus = storage.StatusFailed
 			logError = testErr.Error()
-			deliveredAt = ""
+			deliveredAt = time.Time{}
 		}
 
-		if logger != nil {
-			logger.Log(storage.LogEntry{
-				Notification: &providers.Notification{
-					ID:         fmt.Sprintf("test-%s-%d", id, testedAt.Unix()),
-					ProviderID: id,
-					Recipient:  recipient,
-					Subject:    "Test from notimulti",
-					Message:    fmt.Sprintf("Test notification from notimulti server - %s", testedAt.UTC().Format("2006-01-02 15:04:05 MST")),
-					Priority:   providers.PriorityNormal,
-					Timestamp:  testedAt,
-				},
-				Status:       logStatus,
-				ErrorMessage: logError,
-				ProviderType: provider.GetType(),
-				Attempts:     1,
-				DeliveredAt:  deliveredAt,
-				IsTest:       true,
-			})
+		if repo != nil {
+			_, persistErr := repo.InsertTestNotification(c.Request.Context(), &providers.Notification{
+				ID:         fmt.Sprintf("test-%s-%d", id, testedAt.Unix()),
+				ProviderID: id,
+				Recipient:  recipient,
+				Subject:    "Test from notimulti",
+				Message:    fmt.Sprintf("Test notification from notimulti server - %s", testedAt.UTC().Format("2006-01-02 15:04:05 MST")),
+				Priority:   providers.PriorityNormal,
+				Timestamp:  testedAt,
+			}, provider.GetType(), logStatus, logError, deliveredAt)
+			if persistErr != nil {
+				logging.LogWithContext(c.Request.Context()).Warn("Failed to persist provider test history entry",
+					"provider_id", id,
+					"error", persistErr,
+				)
+			}
 		}
 
 		if testErr != nil {

@@ -176,6 +176,32 @@ func TestStatusRefreshSecondsFromEnv(t *testing.T) {
 	}
 }
 
+func TestQueueWorkersFromEnv(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  int
+	}{
+		{name: "unset defaults to 4", value: "", want: 4},
+		{name: "explicit value is used", value: "8", want: 8},
+		{name: "lower bound is kept", value: "1", want: 1},
+		{name: "upper bound is kept", value: "32", want: 32},
+		{name: "below lower bound is clamped", value: "0", want: 1},
+		{name: "negative is clamped", value: "-10", want: 1},
+		{name: "above upper bound is clamped", value: "33", want: 32},
+		{name: "invalid value falls back to default", value: "many", want: 4},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("QUEUE_WORKERS", tt.value)
+			if got := queueWorkersFromEnv(testLogger()); got != tt.want {
+				t.Fatalf("queueWorkersFromEnv() = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestStatusRefreshRunnerRunsAtStartupAndOnInterval(t *testing.T) {
 	refresher := &fakeStatusRefresher{checked: 3}
 	runner := newStatusRefreshRunner(refresher, 10*time.Millisecond, testLogger())

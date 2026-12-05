@@ -256,6 +256,6 @@ func newSendNotificationServer(t *testing.T) (*httptest.Server, *storage.DB, str
 		t.Fatalf("register provider: %v", err)
 	}
 
-	router := api.SetupRouter(registry, nil, repo, "dev", testhelpers.NewTestAuthStore(t), false)
+	router := api.SetupRouter(registry, repo, nil, "dev", testhelpers.NewTestAuthStore(t), false)
 	return httptest.NewServer(router), db, dbPath
 }

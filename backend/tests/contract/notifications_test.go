@@ -44,7 +44,7 @@ func setupTestRouter(t *testing.T) *httptest.Server {
 		}
 	})
 
-	router := api.SetupRouter(registry, nil, storage.NewRepository(db.GetConn()), "dev", testhelpers.NewTestAuthStore(t), false)
+	router := api.SetupRouter(registry, storage.NewRepository(db.GetConn()), nil, "dev", testhelpers.NewTestAuthStore(t), false)
 	return httptest.NewServer(router)
 }
 

@@ -16,8 +16,9 @@ import (
 // SetupRouter initializes and configures the Gin router. version is reported by
 // the health endpoint and is set at build time. keyStore supplies the API keys
 // enforced on the /api/v1 group; a nil store or zero keys fails closed unless
-// authDisabled is true.
-func SetupRouter(registry *providers.Registry, logger *storage.NotificationLogger, repo *storage.Repository, version string, keyStore APIKeyStore, authDisabled bool) *gin.Engine {
+// authDisabled is true. queue receives persisted notification ids for delivery;
+// nil disables asynchronous delivery (used by persistence-focused tests).
+func SetupRouter(registry *providers.Registry, repo *storage.Repository, queue NotificationQueue, version string, keyStore APIKeyStore, authDisabled bool) *gin.Engine {
 	// Set Gin to release mode for production
 	gin.SetMode(gin.ReleaseMode)
 
@@ -38,7 +39,7 @@ func SetupRouter(registry *providers.Registry, logger *storage.NotificationLogge
 	v1.Use(APIKeyAuthMiddleware(keyStore, authDisabled))
 	{
 		// Notification endpoints
-		v1.POST("/notifications", HandleSendNotification(registry, repo))
+		v1.POST("/notifications", HandleSendNotification(registry, repo, queue))
 		v1.GET("/notifications/history", HandleGetNotificationHistory(repo))
 		v1.GET("/notifications/:id", HandleGetNotificationDetail(repo))
 
@@ -53,7 +54,7 @@ func SetupRouter(registry *providers.Registry, logger *storage.NotificationLogge
 		// Provider endpoints
 		v1.GET("/providers", HandleGetProviders(registry))
 		v1.GET("/providers/:id", HandleGetProvider(registry))
-		v1.POST("/providers/:id/test", HandleTestProvider(registry, logger))
+		v1.POST("/providers/:id/test", HandleTestProvider(registry, repo))
 	}
 
 	return router

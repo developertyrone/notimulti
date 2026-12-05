@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/developertyrone/notimulti/internal/providers"
 )
@@ -70,6 +71,86 @@ const notificationLogColumns = `id, provider_id, provider_type, recipient, messa
 	subject, metadata, priority, status, error_message, attempts, created_at,
 	delivered_at, is_test, next_attempt_at`
 
+// notificationInsert describes one notification_logs row to write.
+type notificationInsert struct {
+	notification  *providers.Notification
+	providerType  string
+	status        string
+	errorMessage  *string
+	attempts      int
+	deliveredAt   *time.Time
+	isTest        bool
+	nextAttemptAt *time.Time
+}
+
+// insert writes a single notification_logs row. The statement is autocommit,
+// so a nil error means the row is durably stored before the function returns.
+func (r *Repository) insert(ctx context.Context, in notificationInsert) (int64, error) {
+	if in.notification == nil {
+		return 0, fmt.Errorf("insert notification: notification is nil")
+	}
+
+	var metadataJSON string
+	if in.notification.Metadata != nil {
+		encoded, err := json.Marshal(in.notification.Metadata)
+		if err != nil {
+			return 0, fmt.Errorf("marshal notification metadata: %w", err)
+		}
+		metadataJSON = string(encoded)
+	}
+
+	var errorMessage interface{}
+	if in.errorMessage != nil {
+		errorMessage = *in.errorMessage
+	}
+
+	var deliveredAt interface{}
+	if in.deliveredAt != nil {
+		deliveredAt = *in.deliveredAt
+	}
+
+	var nextAttemptAt interface{}
+	if in.nextAttemptAt != nil {
+		nextAttemptAt = *in.nextAttemptAt
+	}
+
+	isTest := 0
+	if in.isTest {
+		isTest = 1
+	}
+
+	result, err := r.db.ExecContext(ctx, `INSERT INTO notification_logs (
+			provider_id, provider_type, recipient, message, subject, metadata,
+			priority, status, error_message, attempts, created_at, delivered_at,
+			is_test, next_attempt_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		in.notification.ProviderID,
+		in.providerType,
+		in.notification.Recipient,
+		in.notification.Message,
+		in.notification.Subject,
+		metadataJSON,
+		in.notification.Priority,
+		in.status,
+		errorMessage,
+		in.attempts,
+		in.notification.Timestamp,
+		deliveredAt,
+		isTest,
+		nextAttemptAt,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("insert notification: %w", err)
+	}
+
+	id, err := result.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("insert notification: last insert id: %w", err)
+	}
+
+	return id, nil
+}
+
 // InsertPendingNotification persists a newly accepted notification as pending
 // and returns its row id. The insert is committed before the function returns,
 // so callers may acknowledge the notification only after a nil error.
@@ -78,45 +159,77 @@ func (r *Repository) InsertPendingNotification(ctx context.Context, notification
 		return 0, fmt.Errorf("insert pending notification: notification is nil")
 	}
 
-	var metadataJSON string
-	if notification.Metadata != nil {
-		encoded, err := json.Marshal(notification.Metadata)
-		if err != nil {
-			return 0, fmt.Errorf("marshal notification metadata: %w", err)
-		}
-		metadataJSON = string(encoded)
+	nextAttemptAt := notification.Timestamp
+	return r.insert(ctx, notificationInsert{
+		notification:  notification,
+		providerType:  providerType,
+		status:        StatusPending,
+		attempts:      0,
+		nextAttemptAt: &nextAttemptAt,
+	})
+}
+
+// InsertTestNotification persists a provider test outcome synchronously with
+// is_test set. Test entries are terminal on write: attempts is 1 and no retry
+// is scheduled.
+func (r *Repository) InsertTestNotification(ctx context.Context, notification *providers.Notification, providerType, status, errorMessage string, deliveredAt time.Time) (int64, error) {
+	if notification == nil {
+		return 0, fmt.Errorf("insert test notification: notification is nil")
 	}
 
-	result, err := r.db.ExecContext(ctx, `INSERT INTO notification_logs (
-			provider_id, provider_type, recipient, message, subject, metadata,
-			priority, status, error_message, attempts, created_at, delivered_at,
-			is_test, next_attempt_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		notification.ProviderID,
-		providerType,
-		notification.Recipient,
-		notification.Message,
-		notification.Subject,
-		metadataJSON,
-		notification.Priority,
-		StatusPending,
-		nil,
-		0,
-		notification.Timestamp,
-		nil,
-		0,
-		notification.Timestamp,
-	)
+	in := notificationInsert{
+		notification: notification,
+		providerType: providerType,
+		status:       status,
+		errorMessage: &errorMessage,
+		attempts:     1,
+		isTest:       true,
+	}
+	if status == StatusSent && !deliveredAt.IsZero() {
+		in.deliveredAt = &deliveredAt
+	}
+
+	return r.insert(ctx, in)
+}
+
+// MarkNotificationSent applies the compare-and-set transition to sent. It
+// increments attempts and clears next_attempt_at. The boolean reports whether
+// the row moved: false means the row was already terminal or missing, and the
+// caller must treat the transition as lost rather than retry it blindly.
+func (r *Repository) MarkNotificationSent(ctx context.Context, id int64, deliveredAt time.Time) (bool, error) {
+	result, err := r.db.ExecContext(ctx, `UPDATE notification_logs
+		SET status = ?, delivered_at = ?, error_message = NULL,
+			next_attempt_at = NULL, attempts = attempts + 1
+		WHERE id = ? AND status IN (?, ?)`,
+		StatusSent, deliveredAt, id, StatusPending, StatusRetrying)
 	if err != nil {
-		return 0, fmt.Errorf("insert pending notification: %w", err)
+		return false, fmt.Errorf("mark notification %d sent: %w", id, err)
 	}
 
-	id, err := result.LastInsertId()
+	affected, err := result.RowsAffected()
 	if err != nil {
-		return 0, fmt.Errorf("insert pending notification: last insert id: %w", err)
+		return false, fmt.Errorf("mark notification %d sent: rows affected: %w", id, err)
+	}
+	return affected == 1, nil
+}
+
+// MarkNotificationFailed applies the compare-and-set transition to failed with
+// the provider error and an incremented attempt count.
+func (r *Repository) MarkNotificationFailed(ctx context.Context, id int64, errorMessage string) (bool, error) {
+	result, err := r.db.ExecContext(ctx, `UPDATE notification_logs
+		SET status = ?, error_message = ?, next_attempt_at = NULL,
+			attempts = attempts + 1
+		WHERE id = ? AND status IN (?, ?)`,
+		StatusFailed, errorMessage, id, StatusPending, StatusRetrying)
+	if err != nil {
+		return false, fmt.Errorf("mark notification %d failed: %w", id, err)
 	}
 
-	return id, nil
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("mark notification %d failed: rows affected: %w", id, err)
+	}
+	return affected == 1, nil
 }
 
 // buildHistoryQuery constructs the SQL query with filters
