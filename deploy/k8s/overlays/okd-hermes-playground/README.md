@@ -9,7 +9,7 @@ ReplicaSet ... is forbidden: unable to validate against any security context con
 
 and, once the UID is fixed, `su-exec: setgroups(1000): Operation not permitted` in the container log.
 
-This overlay is the shape that actually runs. It is verified live on `hermes-playground` (v1.0.17): pod Running, probes 200, Route serving, auth matrix passing, one real Telegram send recorded as `sent`.
+This overlay is the shape that actually runs. It was verified live on `hermes-playground` at v1.0.17: pod Running, probes 200, Route serving, auth matrix passing, one real Telegram send recorded as `sent`. The manifest now pins the latest published release, v1.0.18.
 
 ## What differs from the generic manifests
 
