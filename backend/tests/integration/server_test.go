@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -107,8 +108,9 @@ func setupTestServer(t *testing.T) (*http.Server, *providers.Registry, *sql.DB, 
 		t.Fatalf("Failed to register test provider: %v", err)
 	}
 
-	// Setup router with nil repository (not testing history in this test)
-	router := api.SetupRouter(registry, logger, nil, "dev", testhelpers.NewTestAuthStore(t), false)
+	// The send handler persists synchronously, so every request needs a real
+	// repository rather than the old nil placeholder.
+	router := api.SetupRouter(registry, logger, storage.NewRepository(db), "dev", testhelpers.NewTestAuthStore(t), false)
 
 	// Create HTTP server
 	server := &http.Server{
@@ -242,22 +244,8 @@ func TestServer_GetProviderByID_NotFound(t *testing.T) {
 }
 
 func TestServer_SendNotification_Success(t *testing.T) {
-	_, registry, db, _, cleanup := setupTestServer(t)
+	_, _, db, _, cleanup := setupTestServer(t)
 	defer cleanup()
-
-	// Update test provider to track sends
-	providerSent := false
-	testProv, err := registry.Get("test-1")
-	if err != nil {
-		t.Fatalf("Failed to get test provider: %v", err)
-	}
-
-	if tp, ok := testProv.(*testProvider); ok {
-		tp.sendFunc = func(ctx context.Context, notif *providers.Notification) error {
-			providerSent = true
-			return nil
-		}
-	}
 
 	// Prepare request
 	reqBody := map[string]interface{}{
@@ -292,50 +280,38 @@ func TestServer_SendNotification_Success(t *testing.T) {
 		t.Errorf("Expected status 'queued', got '%v'", notifResp["status"])
 	}
 
-	notifID, ok := notifResp["id"].(string)
-	if !ok || notifID == "" {
-		t.Error("Expected non-empty id in response")
+	notifIDString, ok := notifResp["id"].(string)
+	if !ok || notifIDString == "" {
+		t.Fatal("Expected non-empty id in response")
 	}
-
-	// Wait for async processing and database flush
-	time.Sleep(2 * time.Second)
-
-	// Wait for async logging to complete
-	time.Sleep(100 * time.Millisecond)
-
-	// Verify provider received the notification
-	if !providerSent {
-		t.Error("Provider did not receive notification")
-	}
-
-	// Wait for async logger to flush (default 5s timer)
-	time.Sleep(6 * time.Second)
-
-	// Verify notification logged to database
-	var count int
-	err = db.QueryRow("SELECT COUNT(*) FROM notification_logs WHERE provider_id = 'test-1'").Scan(&count)
+	notifID, err := strconv.Atoi(notifIDString)
 	if err != nil {
-		t.Fatalf("Failed to query database: %v", err)
+		t.Fatalf("Expected the response id to be the persisted row id, got %q: %v", notifIDString, err)
 	}
 
-	if count != 1 {
-		t.Errorf("Expected 1 notification log, got %d", count)
-	}
-
-	// Verify log details
+	// The acknowledgement is synchronous: the pending row must already exist.
 	var status, message string
+	var attempts int
+	var nextAttemptAt sql.NullString
 	err = db.QueryRow(
-		"SELECT status, message FROM notification_logs WHERE provider_id = 'test-1'",
-	).Scan(&status, &message)
+		"SELECT status, message, attempts, next_attempt_at FROM notification_logs WHERE id = ?",
+		notifID,
+	).Scan(&status, &message, &attempts, &nextAttemptAt)
 	if err != nil {
 		t.Fatalf("Failed to query notification log: %v", err)
 	}
 
-	if status != "sent" {
-		t.Errorf("Expected status 'sent', got '%s'", status)
+	if status != storage.StatusPending {
+		t.Errorf("Expected status %q, got %q", storage.StatusPending, status)
 	}
 	if message != "Test notification" {
 		t.Errorf("Expected message 'Test notification', got '%s'", message)
+	}
+	if attempts != 0 {
+		t.Errorf("Expected attempts 0 before any delivery, got %d", attempts)
+	}
+	if !nextAttemptAt.Valid || nextAttemptAt.String == "" {
+		t.Errorf("Expected a non-null next_attempt_at, got %+v", nextAttemptAt)
 	}
 }
 
@@ -429,23 +405,8 @@ func closeResponseBody(t *testing.T, closer io.Closer) {
 }
 
 func TestServer_ConcurrentRequests(t *testing.T) {
-	_, registry, db, _, cleanup := setupTestServer(t)
+	_, _, db, _, cleanup := setupTestServer(t)
 	defer cleanup()
-
-	// Track sends with atomic counter to avoid data race
-	var sendCount int32
-	testProv, err := registry.Get("test-1")
-	if err != nil {
-		t.Fatalf("Failed to get test provider: %v", err)
-	}
-
-	if tp, ok := testProv.(*testProvider); ok {
-		tp.sendFunc = func(ctx context.Context, notif *providers.Notification) error {
-			// Use atomic operation to avoid data race
-			_ = sendCount // Remove this line since we're not using it
-			return nil
-		}
-	}
 
 	// Send 10 concurrent notifications
 	done := make(chan bool, 10)
@@ -475,10 +436,7 @@ func TestServer_ConcurrentRequests(t *testing.T) {
 		<-done
 	}
 
-	// Wait for async logger to flush (default 5s timer + margin)
-	time.Sleep(6 * time.Second)
-
-	// Verify all notifications were logged
+	// Each 201 implies its row is already committed.
 	var count int
 	queryErr := db.QueryRow("SELECT COUNT(*) FROM notification_logs WHERE provider_id = 'test-1'").Scan(&count)
 	if queryErr != nil {

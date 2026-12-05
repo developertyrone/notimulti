@@ -7,10 +7,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 
 	"github.com/developertyrone/notimulti/internal/api"
 	"github.com/developertyrone/notimulti/internal/providers"
+	"github.com/developertyrone/notimulti/internal/storage"
 	"github.com/developertyrone/notimulti/tests/testhelpers"
 )
 
@@ -32,7 +34,17 @@ func setupTestRouter(t *testing.T) *httptest.Server {
 		mustRegisterProvider(registry, emailProvider)
 	}
 
-	router := api.SetupRouter(registry, nil, nil, "dev", testhelpers.NewTestAuthStore(t), false)
+	db, err := storage.InitDB(filepath.Join(t.TempDir(), "contract-notifications.db"))
+	if err != nil {
+		t.Fatalf("InitDB failed: %v", err)
+	}
+	t.Cleanup(func() {
+		if closeErr := db.Close(); closeErr != nil {
+			t.Errorf("close database: %v", closeErr)
+		}
+	})
+
+	router := api.SetupRouter(registry, nil, storage.NewRepository(db.GetConn()), "dev", testhelpers.NewTestAuthStore(t), false)
 	return httptest.NewServer(router)
 }
 
