@@ -25,6 +25,8 @@ func TestFailedProviderBehavior(t *testing.T) {
 
 	if err := fp.Send(context.Background(), &providers.Notification{}); err == nil {
 		t.Fatalf("expected send error")
+	} else if !errors.Is(err, providers.ErrNonRetryable) || providers.IsRetryable(err) {
+		t.Fatalf("failed-provider send error = %v, want a non-retryable error", err)
 	}
 
 	if _, err := fp.GetTestRecipient(); err == nil {

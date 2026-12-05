@@ -120,7 +120,11 @@ func newTelegramStubProvider(t *testing.T, server *httptest.Server, timeoutSecon
 	return provider
 }
 
-func TestTelegramSendRetryPolicy(t *testing.T) {
+// TestTelegramSendMakesOneAttemptAndClassifiesFailure pins the durable-queue
+// contract: Send performs exactly one delivery attempt and only classifies the
+// failure for the caller. Scheduling the retry belongs to the delivery
+// pipeline, not to the provider.
+func TestTelegramSendMakesOneAttemptAndClassifiesFailure(t *testing.T) {
 	const (
 		okBody              = `{"ok":true,"result":{"message_id":42}}`
 		tooManyRequestsBody = `{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":1}}`
@@ -134,54 +138,51 @@ func TestTelegramSendRetryPolicy(t *testing.T) {
 		timeoutSeconds int
 		wantAttempts   int32
 		wantErr        bool
-		minElapsed     time.Duration
-		maxElapsed     time.Duration
+		wantRetryable  bool
 	}{
 		{
 			name:           "succeeds on first attempt",
 			responses:      []telegramStubResponse{{http.StatusOK, okBody}},
 			timeoutSeconds: 5,
 			wantAttempts:   1,
-			maxElapsed:     800 * time.Millisecond,
 		},
 		{
-			name: "retries rate limit with retry_after",
+			name: "rate limit is retryable but not retried in-process",
 			responses: []telegramStubResponse{
 				{http.StatusTooManyRequests, tooManyRequestsBody},
 				{http.StatusOK, okBody},
 			},
 			timeoutSeconds: 5,
-			wantAttempts:   2,
-			minElapsed:     900 * time.Millisecond,
-			maxElapsed:     3 * time.Second,
+			wantAttempts:   1,
+			wantErr:        true,
+			wantRetryable:  true,
 		},
 		{
-			name: "retries transient server error",
+			name: "transient server error is retryable but not retried in-process",
 			responses: []telegramStubResponse{
 				{http.StatusInternalServerError, serverErrorBody},
 				{http.StatusOK, okBody},
 			},
 			timeoutSeconds: 5,
-			wantAttempts:   2,
-			minElapsed:     900 * time.Millisecond,
-			maxElapsed:     3 * time.Second,
+			wantAttempts:   1,
+			wantErr:        true,
+			wantRetryable:  true,
 		},
 		{
-			name:           "does not retry client error",
+			name:           "client error is not retryable",
 			responses:      []telegramStubResponse{{http.StatusBadRequest, badRequestBody}},
 			timeoutSeconds: 5,
 			wantAttempts:   1,
 			wantErr:        true,
-			maxElapsed:     800 * time.Millisecond,
+			wantRetryable:  false,
 		},
 		{
-			name:           "exhausts three attempts on persistent rate limiting",
+			name:           "persistent rate limiting stays retryable after one attempt",
 			responses:      []telegramStubResponse{{http.StatusTooManyRequests, tooManyRequestsBody}},
 			timeoutSeconds: 10,
-			wantAttempts:   3,
+			wantAttempts:   1,
 			wantErr:        true,
-			minElapsed:     2900 * time.Millisecond,
-			maxElapsed:     6 * time.Second,
+			wantRetryable:  true,
 		},
 	}
 
@@ -190,13 +191,11 @@ func TestTelegramSendRetryPolicy(t *testing.T) {
 			stub, server := newTelegramStubServer(t, tt.responses)
 			provider := newTelegramStubProvider(t, server, tt.timeoutSeconds, "")
 
-			start := time.Now()
 			err := provider.Send(context.Background(), &providers.Notification{
 				ID:        "notif-retry",
 				Recipient: "12345678",
 				Message:   "hello",
 			})
-			elapsed := time.Since(start)
 
 			if tt.wantErr && err == nil {
 				t.Fatal("expected send to fail")
@@ -207,11 +206,8 @@ func TestTelegramSendRetryPolicy(t *testing.T) {
 			if got := stub.sendAttempts.Load(); got != tt.wantAttempts {
 				t.Fatalf("send attempts = %d, want %d", got, tt.wantAttempts)
 			}
-			if elapsed < tt.minElapsed {
-				t.Fatalf("send returned after %s, want at least %s (backoff)", elapsed, tt.minElapsed)
-			}
-			if tt.maxElapsed > 0 && elapsed > tt.maxElapsed {
-				t.Fatalf("send took %s, want at most %s", elapsed, tt.maxElapsed)
+			if tt.wantErr && providers.IsRetryable(err) != tt.wantRetryable {
+				t.Fatalf("IsRetryable(%v) = %v, want %v", err, providers.IsRetryable(err), tt.wantRetryable)
 			}
 		})
 	}
