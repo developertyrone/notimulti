@@ -17,7 +17,7 @@ func insertScheduledRow(t *testing.T, db *sql.DB, repo *storage.Repository, stat
 	t.Helper()
 
 	id, err := repo.InsertPendingNotification(context.Background(), &providers.Notification{
-		ProviderID: "schedule-test",
+		ProviderID: "retry-provider",
 		Recipient:  "user@example.com",
 		Message:    "scheduled",
 		Priority:   providers.PriorityNormal,

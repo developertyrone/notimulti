@@ -100,6 +100,24 @@ func waitForNotificationState(t *testing.T, repo *storage.Repository, id int64, 
 	}
 }
 
+// enqueueEventually waits until the worker has released the id. The row is
+// persisted as retrying before the queue tracking entry is cleared, so an
+// immediate duplicate Enqueue can briefly observe it still in flight.
+func enqueueEventually(t *testing.T, pipeline *delivery.Pipeline, id int64) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if pipeline.Enqueue(id) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Enqueue(%d) kept rejecting the id for 5s", id)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func startRetryPipeline(t *testing.T, repo *storage.Repository, registry *providers.Registry, clock delivery.Clock, policy delivery.RetryPolicy) *delivery.Pipeline {
 	t.Helper()
 
@@ -144,18 +162,14 @@ func TestPipelineSchedulesRetriesUntilBudgetExhausted(t *testing.T) {
 	clock.Advance(2 * time.Second)
 
 	// Attempt 2 fails: attempts counts sends, and the second backoff applies.
-	if !pipeline.Enqueue(id) {
-		t.Fatal("Enqueue rejected the retrying id")
-	}
+	enqueueEventually(t, pipeline, id)
 	entry = waitForNotificationState(t, repo, id, storage.StatusRetrying, 2)
 	assertRetryDelayWithin(t, entry, clock.Now(), 10*time.Second, 0.2)
 
 	clock.Advance(20 * time.Second)
 
 	// Attempt 3 exhausts the budget: terminal failure with the provider error.
-	if !pipeline.Enqueue(id) {
-		t.Fatal("Enqueue rejected the retrying id")
-	}
+	enqueueEventually(t, pipeline, id)
 	entry = waitForNotificationState(t, repo, id, storage.StatusFailed, 3)
 	if entry.ErrorMessage.String != "smtp is down" {
 		t.Errorf("terminal error_message = %q, want the provider error %q", entry.ErrorMessage.String, "smtp is down")

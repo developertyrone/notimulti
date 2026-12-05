@@ -23,6 +23,8 @@ type NotificationStore interface {
 	MarkNotificationSent(ctx context.Context, id int64, deliveredAt time.Time) (bool, error)
 	MarkNotificationFailed(ctx context.Context, id int64, errorMessage string) (bool, error)
 	MarkNotificationRetrying(ctx context.Context, id int64, nextAttemptAt time.Time, errorMessage string) (bool, error)
+	DueNotificationIDs(ctx context.Context, now, createdAfter time.Time, limit int) ([]int64, error)
+	ExpireUnfinishedNotifications(ctx context.Context, cutoff time.Time, reason string) (int64, error)
 }
 
 // Options configures a Pipeline. Zero values select the documented defaults.
@@ -121,6 +123,8 @@ func (p *Pipeline) Start(ctx context.Context) {
 		p.wg.Add(1)
 		go p.worker(ctx)
 	}
+	p.wg.Add(1)
+	go p.runScheduler(ctx)
 }
 
 // Stop cancels the workers and waits for them to exit. Work still queued stays
@@ -144,8 +148,12 @@ func (p *Pipeline) worker(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case id := <-p.queue.receive():
+		case id, ok := <-p.queue.receive():
+			if !ok {
+				return
+			}
 			p.deliver(ctx, id)
+			p.queue.Done(id)
 		}
 	}
 }
