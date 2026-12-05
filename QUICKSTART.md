@@ -171,8 +171,8 @@ curl -X POST http://localhost:8080/api/v1/notifications \
     "priority": "normal"
   }'
 
-# Expected output:
-# {"id":1,"status":"pending","created_at":"2025-11-06T10:30:00Z"}
+# Expected output (201 Created — persisted and queued, not yet delivered):
+# {"id":"1","status":"queued","timestamp":"2025-11-06T10:30:00Z","message":"notification queued for delivery"}
 ```
 
 ### 9. View Notification History
@@ -242,6 +242,9 @@ services:
 | `DB_PATH` | /app/data/notifications.db | SQLite database file path |
 | `STATUS_REFRESH_SECONDS` | 30 | Seconds between background provider status checks; clamped to the 5–300 range |
 | `LOG_RETENTION_DAYS` | 90 | Days to keep notification logs; `0` or a negative value disables cleanup |
+| `QUEUE_WORKERS` | 4 | Delivery worker goroutines; integers outside the 1–32 range clamp to the nearest bound |
+| `QUEUE_MAX_ATTEMPTS` | 3 | Total sends per notification (integer ≥ 1); retryable failures use the 1s/10s/1m backoff schedule |
+| `QUEUE_MAX_AGE` | 1h | Go duration; unfinished work older than this is marked failed with `expired before delivery` |
 
 Provider status is cached and refreshed in the background by the server. The
 dashboard and `GET /api/v1/providers` read the cached status, so UI polling no
@@ -252,6 +255,20 @@ The `version` field in `/api/v1/health` is injected at build time. Images built
 locally with the default Dockerfile report `dev`; images built by the release
 workflow report their git tag. Override it with
 `docker build --build-arg VERSION=1.2.3 ...`.
+
+## Delivery Guarantees
+
+`POST /api/v1/notifications` returns `201` only after the notification row is
+committed to SQLite. The response `status` is `queued`; delivery is
+asynchronous. `QUEUE_WORKERS` worker goroutines (default 4, clamped to 1–32)
+send queued notifications. Retryable failures are retried up to
+`QUEUE_MAX_ATTEMPTS` total sends (default 3; the 1s and 10s delays apply with
+the default budget, ±20% jitter), and unfinished work older than
+`QUEUE_MAX_AGE` (default 1h) is marked failed with `expired before delivery`
+instead of being replayed. Pending and retrying rows survive a restart, and
+the next boot re-enqueues due work within that age. See
+[README.md](README.md#delivery-guarantees) for the full contract and tuning
+guidance.
 
 ## Directory Structure
 
