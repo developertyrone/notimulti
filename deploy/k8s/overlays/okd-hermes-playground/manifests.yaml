@@ -34,7 +34,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
       - name: notimulti
-        image: docker.io/developertyrone/notimulti:1.0.17
+        image: docker.io/developertyrone/notimulti:1.0.18
         imagePullPolicy: IfNotPresent
         # Bypass /entrypoint.sh, which su-execs to UID 1000 and is rejected
         # by restricted-v2 (setgroups: Operation not permitted).
@@ -52,6 +52,9 @@ spec:
         - {name: LOG_FORMAT, value: json}
         - {name: STATUS_REFRESH_SECONDS, value: "30"}
         - {name: LOG_RETENTION_DAYS, value: "90"}
+        - {name: QUEUE_WORKERS, value: "4"}
+        - {name: QUEUE_MAX_ATTEMPTS, value: "3"}
+        - {name: QUEUE_MAX_AGE, value: "1h"}
         livenessProbe:
           httpGet: {path: /api/v1/health, port: http}
           initialDelaySeconds: 10
