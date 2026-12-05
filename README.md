@@ -313,11 +313,44 @@ X-API-Key: nm_...
 **Response (201 Created):**
 ```json
 {
-  "id": "550e8400-e29b-41d4-a716-446655440000",
-  "status": "pending",
-  "created_at": "2025-11-06T10:30:00Z"
+  "id": "42",
+  "status": "queued",
+  "timestamp": "2025-11-06T10:30:00Z",
+  "message": "notification queued for delivery"
 }
 ```
+
+#### Delivery guarantees
+
+`201 Created` means the notification row is **persisted and queued**, not that
+the provider has received it. The server commits the row with
+`status = pending` before writing the response; if that database write fails
+the request returns `500` and no id is issued. Delivery then happens
+asynchronously:
+
+- A fixed pool of `QUEUE_WORKERS` workers (default `4`, clamped to `1`–`32`)
+  sends queued notifications. The in-memory queue holds 1024 ids; when it is
+  full, requests are still accepted because the row is already durable, and
+  the scheduler's due-scan picks the row up on its next tick (every 5s).
+- Retryable provider failures are rescheduled with `status = retrying` up to
+  `QUEUE_MAX_ATTEMPTS` total sends (default `3`, integer ≥ 1). The nominal
+  backoff is 1s, 10s, then 1m, each ±20% jitter; with the default budget the
+  1s and 10s delays apply. Non-retryable errors fail immediately.
+- Unfinished work older than `QUEUE_MAX_AGE` (default `1h`, Go duration
+  syntax) is marked `failed` with `expired before delivery` instead of being
+  replayed.
+- Unfinished rows survive restarts and deploys: shutdown drains workers for up
+  to 10s, and the next boot re-enqueues due work within the maximum age,
+  logging the recovered and expired counts.
+- Delivery state is visible in the history API as `pending`, `retrying`,
+  `sent`, or `failed`, with the number of `attempts` and the final
+  `error_message`.
+
+Operators tune `QUEUE_WORKERS` to match provider rate limits,
+`QUEUE_MAX_ATTEMPTS` to trade retry persistence against upstream calls, and
+`QUEUE_MAX_AGE` to bound how stale a replayed notification may be. Workers are
+goroutines in the single server process; this release does not support
+multiple replicas.
 
 #### List Providers
 ```http
@@ -417,6 +450,9 @@ Create `backend/.env` from `.env.example`:
 | `DB_PATH` | `./notimulti.db` (container: `/app/data/notifications.db`) | SQLite database file |
 | `STATUS_REFRESH_SECONDS` | `30` | Seconds between background provider status checks; clamped to the 5–300 range |
 | `LOG_RETENTION_DAYS` | `90` | Days to keep notification logs; `0` or a negative value disables cleanup |
+| `QUEUE_WORKERS` | `4` | Delivery worker goroutines; integers outside the 1–32 range clamp to the nearest bound |
+| `QUEUE_MAX_ATTEMPTS` | `3` | Total sends per notification (integer ≥ 1); retryable failures use the 1s/10s/1m backoff schedule |
+| `QUEUE_MAX_AGE` | `1h` | Go duration; unfinished work older than this is marked failed with `expired before delivery` |
 
 Provider status is cached in the registry and refreshed in the background every
 `STATUS_REFRESH_SECONDS` (default 30). `GET /api/v1/providers` and the dashboard
