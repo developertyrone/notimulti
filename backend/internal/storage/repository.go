@@ -3,7 +3,10 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
+
+	"github.com/developertyrone/notimulti/internal/providers"
 )
 
 // cleanupBatchSize bounds how many rows a single retention delete statement
@@ -43,25 +46,82 @@ type HistoryFilters struct {
 
 // NotificationLogEntry represents a notification log record from the database
 type NotificationLogEntry struct {
-	ID           int        `json:"id"`
-	ProviderID   string     `json:"provider_id"`
-	ProviderType string     `json:"provider_type"`
-	Recipient    string     `json:"recipient"`
-	Message      string     `json:"message"`
-	Subject      NullString `json:"subject"`
-	Metadata     NullString `json:"metadata"`
-	Priority     string     `json:"priority"`
-	Status       string     `json:"status"`
-	ErrorMessage NullString `json:"error_message"`
-	Attempts     int        `json:"attempts"`
-	CreatedAt    string     `json:"created_at"`
-	DeliveredAt  NullString `json:"delivered_at"`
-	IsTest       bool       `json:"is_test"`
+	ID            int        `json:"id"`
+	ProviderID    string     `json:"provider_id"`
+	ProviderType  string     `json:"provider_type"`
+	Recipient     string     `json:"recipient"`
+	Message       string     `json:"message"`
+	Subject       NullString `json:"subject"`
+	Metadata      NullString `json:"metadata"`
+	Priority      string     `json:"priority"`
+	Status        string     `json:"status"`
+	ErrorMessage  NullString `json:"error_message"`
+	Attempts      int        `json:"attempts"`
+	CreatedAt     string     `json:"created_at"`
+	DeliveredAt   NullString `json:"delivered_at"`
+	IsTest        bool       `json:"is_test"`
+	NextAttemptAt NullString `json:"next_attempt_at"`
+}
+
+// notificationLogColumns is the explicit column list used by every read.
+// SELECT * must not be used: the table gains columns over time and implicit
+// column order would break existing callers.
+const notificationLogColumns = `id, provider_id, provider_type, recipient, message,
+	subject, metadata, priority, status, error_message, attempts, created_at,
+	delivered_at, is_test, next_attempt_at`
+
+// InsertPendingNotification persists a newly accepted notification as pending
+// and returns its row id. The insert is committed before the function returns,
+// so callers may acknowledge the notification only after a nil error.
+func (r *Repository) InsertPendingNotification(ctx context.Context, notification *providers.Notification, providerType string) (int64, error) {
+	if notification == nil {
+		return 0, fmt.Errorf("insert pending notification: notification is nil")
+	}
+
+	var metadataJSON string
+	if notification.Metadata != nil {
+		encoded, err := json.Marshal(notification.Metadata)
+		if err != nil {
+			return 0, fmt.Errorf("marshal notification metadata: %w", err)
+		}
+		metadataJSON = string(encoded)
+	}
+
+	result, err := r.db.ExecContext(ctx, `INSERT INTO notification_logs (
+			provider_id, provider_type, recipient, message, subject, metadata,
+			priority, status, error_message, attempts, created_at, delivered_at,
+			is_test, next_attempt_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		notification.ProviderID,
+		providerType,
+		notification.Recipient,
+		notification.Message,
+		notification.Subject,
+		metadataJSON,
+		notification.Priority,
+		StatusPending,
+		nil,
+		0,
+		notification.Timestamp,
+		nil,
+		0,
+		notification.Timestamp,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("insert pending notification: %w", err)
+	}
+
+	id, err := result.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("insert pending notification: last insert id: %w", err)
+	}
+
+	return id, nil
 }
 
 // buildHistoryQuery constructs the SQL query with filters
 func (r *Repository) buildHistoryQuery(filters HistoryFilters) (string, []interface{}) {
-	query := `SELECT * FROM notification_logs WHERE 1=1`
+	query := `SELECT ` + notificationLogColumns + ` FROM notification_logs WHERE 1=1`
 	args := []interface{}{}
 
 	if filters.ProviderID != "" {
@@ -131,6 +191,7 @@ func (r *Repository) GetNotificationHistory(filters HistoryFilters) ([]Notificat
 			&entry.CreatedAt,
 			&entry.DeliveredAt,
 			&isTestInt,
+			&entry.NextAttemptAt,
 		)
 		if err != nil {
 			return nil, nil, err
@@ -157,7 +218,7 @@ func (r *Repository) GetNotificationHistory(filters HistoryFilters) ([]Notificat
 
 // GetNotificationByID retrieves a specific notification by ID
 func (r *Repository) GetNotificationByID(id int) (*NotificationLogEntry, error) {
-	query := `SELECT * FROM notification_logs WHERE id = ?`
+	query := `SELECT ` + notificationLogColumns + ` FROM notification_logs WHERE id = ?`
 
 	var entry NotificationLogEntry
 	var isTestInt int
@@ -176,6 +237,7 @@ func (r *Repository) GetNotificationByID(id int) (*NotificationLogEntry, error) 
 		&entry.CreatedAt,
 		&entry.DeliveredAt,
 		&isTestInt,
+		&entry.NextAttemptAt,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil

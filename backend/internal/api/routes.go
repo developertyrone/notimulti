@@ -38,7 +38,7 @@ func SetupRouter(registry *providers.Registry, logger *storage.NotificationLogge
 	v1.Use(APIKeyAuthMiddleware(keyStore, authDisabled))
 	{
 		// Notification endpoints
-		v1.POST("/notifications", HandleSendNotification(registry, logger))
+		v1.POST("/notifications", HandleSendNotification(registry, repo))
 		v1.GET("/notifications/history", HandleGetNotificationHistory(repo))
 		v1.GET("/notifications/:id", HandleGetNotificationDetail(repo))
 

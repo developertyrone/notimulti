@@ -115,3 +115,33 @@ decision says otherwise.
   so they cannot auto-download the newer toolchain. This also upgraded the
   `golang.org/x/*` family and cleared 54 pre-existing OSV advisories (see
   `docs/DEPENDENCY_AUDIT.md`).
+
+## Ticket #39 — Persist before acknowledging
+
+- **The request path no longer starts a delivery goroutine.** Ticket #39 owns
+  the durable insert; the queue and workers are later tickets. Keeping the old
+  fire-and-forget send would write a second history row for the same request
+  and leave the acknowledged `pending` row permanently untruthful. Until the
+  queue lands on this feature branch, an accepted notification is stored but
+  not delivered. The HTTP response shape is unchanged, so clients see the same
+  contract.
+- **The response `id` is the SQLite row id rendered as a string.** The existing
+  field is a JSON string and must stay one; using the persisted primary key
+  lets callers correlate the 201 with `GET /notifications/:id` and history.
+- **The insert is a single autocommit `ExecContext`.** "Committed before the
+  201" means the call returned successfully; an explicit transaction around one
+  statement would add ceremony without changing durability. A failed insert
+  returns HTTP 500 with a generic error, never a 201.
+- **Migration order is table → column → indexes.** `CREATE TABLE IF NOT EXISTS`
+  cannot add columns to the deployed PVC's existing table, so `InitDB` creates
+  the base table, checks `PRAGMA table_info`, adds `next_attempt_at` with
+  `ALTER TABLE` only when absent, then creates the indexes (including the
+  `(status, next_attempt_at)` due-scan index). No table rewrite or row changes.
+- **`next_attempt_at` is additive in history/detail responses.** The existing
+  flattened nullable fields are unchanged; the new nullable field is exposed so
+  the persisted scheduling state is observable. `NULL` is serialized as `null`
+  through the existing `NullString` type.
+- **Nil metadata keeps the previous empty-string storage.** The retired
+  `NotificationLogger` wrote `""` when metadata was absent; the repository
+  insert preserves that representation rather than introducing `null` or
+  `{}`.
