@@ -65,7 +65,8 @@ func NewEmailProvider(id string, config *EmailConfig) (*EmailProvider, error) {
 	}, nil
 }
 
-// Send sends a notification via SMTP email with retry logic
+// Send sends one notification via SMTP email. Retry scheduling is owned by the
+// durable delivery queue, not by the provider.
 func (ep *EmailProvider) Send(ctx context.Context, notification *Notification) error {
 	if notification == nil {
 		return fmt.Errorf("%w: notification cannot be nil", ErrNonRetryable)

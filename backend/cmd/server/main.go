@@ -204,10 +204,9 @@ func main() {
 		"max_age", queueMaxAge)
 
 	// Resume work left behind by the previous process. Stale rows are expired
-	// and due rows are enqueued; the counts are logged by Recover.
-	if _, err := pipeline.Recover(context.Background()); err != nil {
-		logger.Error("Delivery recovery failed", "error", err)
-	}
+	// and due rows are enqueued; Recover logs its own failure, so startup
+	// continues without logging the same error twice.
+	_, _ = pipeline.Recover(context.Background())
 
 	// Keep the registry's cached provider statuses fresh in the background.
 	statusRefreshSeconds := statusRefreshSecondsFromEnv(logger)
