@@ -17,6 +17,7 @@ services:
       - CONFIG_DIR=/app/configs
       - DB_PATH=/app/data/notifications.db
       - LOG_RETENTION_DAYS=7
+      - QUEUE_WORKERS=4
 
     volumes:
       - ../backend/configs:/app/configs:ro

@@ -145,3 +145,49 @@ decision says otherwise.
   `NotificationLogger` wrote `""` when metadata was absent; the repository
   insert preserves that representation rather than introducing `null` or
   `{}`.
+
+## Ticket #40 — Bounded queue + worker pool
+
+- **The batched `NotificationLogger` is deleted, not repurposed.** Notification
+  rows are written once, synchronously: the request path inserts `pending`;
+  workers apply the terminal transition. Provider test entries keep their
+  history by calling the repository directly (`is_test = 1`, `attempts = 1`).
+  There is no post-hoc write and no full-buffer drop path left to test.
+- **Workers rely on the provider's own timeout.** `Provider.Send` already wraps
+  the whole send in `context.WithTimeout` using the configured
+  `timeout_seconds`; the interface stays unchanged, so the worker passes its
+  pipeline context through rather than imposing a second, conflicting deadline.
+- **Queue capacity is fixed at 1024; only the worker count is configurable.**
+  The brief fixes the buffer at ~1024 and makes `QUEUE_WORKERS` the operator
+  knob (default 4, clamped to 1–32, invalid values fall back to 4, matching the
+  `STATUS_REFRESH_SECONDS` parsing style).
+- **A full queue skips the enqueue, never the request.** The handler logs a WARN
+  with the notification id and still returns `201`; the row stays `pending` for
+  the scheduler's due-scan. With the scheduler landing in ticket #41, a skipped
+  row is intentionally not retried by this branch.
+- **Terminal rows are skipped before calling the provider.** A duplicate queue
+  entry for an already `sent`/`failed` row returns without a provider call; the
+  compare-and-set update is the second line of defence and is what prevents a
+  duplicate transition from incrementing `attempts` twice.
+- **`attempts` increments inside the CAS update.** It is not set to a constant:
+  each winning transition executes `attempts = attempts + 1`, so a first-try
+  delivery records 1 and a duplicate (lost-race) transition records nothing.
+- **Shutdown uses context cancellation, not a drain.** `Pipeline.Stop` cancels
+  the worker context and waits; an interrupted send leaves the row `pending`
+  for recovery rather than writing a failure caused by our own shutdown.
+  Graceful drain and startup recovery remain ticket #41.
+- **Provider resolution failures are terminal failures.** If a worker cannot
+  load the row or resolve its provider, the row moves to `failed` with the
+  resolution error (when the row exists); an unreadable metadata blob is
+  likewise recorded as a failed attempt rather than silently sending without
+  metadata.
+- **Successful test entries keep `error_message = ""`.** The retired logger
+  stored an empty string rather than NULL for successful provider tests; the
+  repository insert preserves that representation so history consumers see the
+  same field value.
+- **`SetupRouter` accepts a nil queue for persistence-only tests.** Production
+  always passes a started pipeline; nil means "no asynchronous delivery in this
+  test", matching how the existing tests passed a nil logger.
+- **The HTTP response shape is unchanged.** `201` still carries
+  `id`/`status: "queued"`/`timestamp`/`message`; the semantic change lives
+  behind the endpoint.

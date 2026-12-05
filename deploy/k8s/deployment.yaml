@@ -42,6 +42,8 @@ spec:
           value: "/app/data/notifications.db"
         - name: LOG_RETENTION_DAYS
           value: "90"
+        - name: QUEUE_WORKERS
+          value: "4"
         
         # T077: Liveness probe - checks if container is alive
         livenessProbe:
