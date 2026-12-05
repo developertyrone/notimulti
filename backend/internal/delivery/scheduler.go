@@ -57,7 +57,7 @@ func (p *Pipeline) scan(ctx context.Context) (RecoveryStats, error) {
 	now := p.clock.Now()
 	cutoff := now.Add(-p.policy.MaxAge)
 
-	expired, err := p.store.ExpireUnfinishedNotifications(ctx, cutoff, ExpiredBeforeDeliveryMessage)
+	expired, err := p.expireStale(ctx, cutoff)
 	if err != nil {
 		return RecoveryStats{}, fmt.Errorf("expire unfinished work: %w", err)
 	}
@@ -74,6 +74,21 @@ func (p *Pipeline) scan(ctx context.Context) (RecoveryStats, error) {
 	}
 
 	return stats, nil
+}
+
+// expireStale expires unfinished rows while excluding ids with a send in
+// flight. The in-flight snapshot and the database update are serialised with
+// markInFlight, so a delivery that started before the update is never failed,
+// and one that starts afterwards sees the terminal row and skips the send.
+func (p *Pipeline) expireStale(ctx context.Context, cutoff time.Time) (int64, error) {
+	p.inflightMu.Lock()
+	defer p.inflightMu.Unlock()
+
+	exclude := make([]int64, 0, len(p.inflight))
+	for id := range p.inflight {
+		exclude = append(exclude, id)
+	}
+	return p.store.ExpireUnfinishedNotifications(ctx, cutoff, ExpiredBeforeDeliveryMessage, exclude)
 }
 
 // runScheduler ticks the due-scan until the context is cancelled. An explicit

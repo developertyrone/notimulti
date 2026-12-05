@@ -67,7 +67,7 @@ func TestMarkNotificationRetryingSchedulesNextAttempt(t *testing.T) {
 		t.Fatal("MarkNotificationRetrying reported no rows affected for a pending row")
 	}
 
-	entry, err := repo.GetNotificationByID(int(id))
+	entry, err := repo.GetNotificationByID(context.Background(), int(id))
 	if err != nil {
 		t.Fatalf("GetNotificationByID: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestMarkNotificationRetryingSchedulesNextAttempt(t *testing.T) {
 	if applied {
 		t.Fatal("MarkNotificationRetrying reported rows affected for a terminal row")
 	}
-	entry, err = repo.GetNotificationByID(int(id))
+	entry, err = repo.GetNotificationByID(context.Background(), int(id))
 	if err != nil {
 		t.Fatalf("GetNotificationByID after terminal transition: %v", err)
 	}
@@ -132,7 +132,7 @@ func TestMarkNotificationRetryingAcceptsRetryingRows(t *testing.T) {
 		t.Fatal("MarkNotificationRetrying rejected a retrying row")
 	}
 
-	entry, err := repo.GetNotificationByID(int(id))
+	entry, err := repo.GetNotificationByID(context.Background(), int(id))
 	if err != nil {
 		t.Fatalf("GetNotificationByID: %v", err)
 	}
@@ -275,7 +275,7 @@ func TestExpireUnfinishedNotifications(t *testing.T) {
 	oldSent := insertScheduledRow(t, db, repo, storage.StatusSent, base.Add(-2*time.Hour), 1, nil)
 	oldFailed := insertScheduledRow(t, db, repo, storage.StatusFailed, base.Add(-2*time.Hour), 3, nil)
 
-	expired, err := repo.ExpireUnfinishedNotifications(context.Background(), cutoff, "expired before delivery")
+	expired, err := repo.ExpireUnfinishedNotifications(context.Background(), cutoff, "expired before delivery", nil)
 	if err != nil {
 		t.Fatalf("ExpireUnfinishedNotifications: %v", err)
 	}
@@ -285,7 +285,7 @@ func TestExpireUnfinishedNotifications(t *testing.T) {
 
 	assertExpired := func(id int64, wantAttempts int) {
 		t.Helper()
-		entry, err := repo.GetNotificationByID(int(id))
+		entry, err := repo.GetNotificationByID(context.Background(), int(id))
 		if err != nil {
 			t.Fatalf("GetNotificationByID(%d): %v", id, err)
 		}
@@ -305,7 +305,7 @@ func TestExpireUnfinishedNotifications(t *testing.T) {
 	assertExpired(oldPending, 0)
 	assertExpired(oldRetrying, 2)
 
-	young, err := repo.GetNotificationByID(int(youngPending))
+	young, err := repo.GetNotificationByID(context.Background(), int(youngPending))
 	if err != nil {
 		t.Fatalf("GetNotificationByID(young): %v", err)
 	}
@@ -314,7 +314,7 @@ func TestExpireUnfinishedNotifications(t *testing.T) {
 	}
 
 	for _, id := range []int64{oldSent, oldFailed} {
-		entry, err := repo.GetNotificationByID(int(id))
+		entry, err := repo.GetNotificationByID(context.Background(), int(id))
 		if err != nil {
 			t.Fatalf("GetNotificationByID(terminal): %v", err)
 		}
@@ -323,12 +323,47 @@ func TestExpireUnfinishedNotifications(t *testing.T) {
 		}
 	}
 
-	expired, err = repo.ExpireUnfinishedNotifications(context.Background(), cutoff, "expired before delivery")
+	expired, err = repo.ExpireUnfinishedNotifications(context.Background(), cutoff, "expired before delivery", nil)
 	if err != nil {
 		t.Fatalf("second ExpireUnfinishedNotifications: %v", err)
 	}
 	if expired != 0 {
 		t.Fatalf("second expiry run changed %d rows, want 0", expired)
+	}
+}
+
+func TestExpireUnfinishedNotificationsExcludesInFlightIDs(t *testing.T) {
+	repo, db := setupTestRepository(t)
+	defer closeSQLDB(t, db)
+
+	base := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	cutoff := base.Add(-time.Hour)
+
+	inFlight := insertScheduledRow(t, db, repo, storage.StatusPending, base.Add(-2*time.Hour), 0, timePtr(base.Add(-time.Hour)))
+	expiredRow := insertScheduledRow(t, db, repo, storage.StatusRetrying, base.Add(-2*time.Hour), 1, timePtr(base.Add(-time.Hour)))
+
+	expired, err := repo.ExpireUnfinishedNotifications(context.Background(), cutoff, "expired before delivery", []int64{inFlight})
+	if err != nil {
+		t.Fatalf("ExpireUnfinishedNotifications: %v", err)
+	}
+	if expired != 1 {
+		t.Fatalf("expired rows = %d, want 1 (the in-flight id is excluded)", expired)
+	}
+
+	inFlightEntry, err := repo.GetNotificationByID(context.Background(), int(inFlight))
+	if err != nil {
+		t.Fatalf("GetNotificationByID(in-flight): %v", err)
+	}
+	if inFlightEntry.Status != storage.StatusPending {
+		t.Errorf("in-flight row status = %q, want %q", inFlightEntry.Status, storage.StatusPending)
+	}
+
+	expiredEntry, err := repo.GetNotificationByID(context.Background(), int(expiredRow))
+	if err != nil {
+		t.Fatalf("GetNotificationByID(expired): %v", err)
+	}
+	if expiredEntry.Status != storage.StatusFailed {
+		t.Errorf("expired row status = %q, want %q", expiredEntry.Status, storage.StatusFailed)
 	}
 }
 

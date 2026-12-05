@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -65,7 +66,7 @@ func TestPipelineTickReenqueuesDueWorkOnly(t *testing.T) {
 	waitForNotificationState(t, repo, duePending, storage.StatusSent, 1)
 	waitForNotificationState(t, repo, dueRetrying, storage.StatusSent, 2)
 
-	futureEntry, err := repo.GetNotificationByID(int(future))
+	futureEntry, err := repo.GetNotificationByID(context.Background(), int(future))
 	if err != nil {
 		t.Fatalf("GetNotificationByID(future): %v", err)
 	}
@@ -112,7 +113,7 @@ func TestPipelineTickExpiresStaleWorkInsteadOfDelivering(t *testing.T) {
 		{id: oldPending, wantAttempts: 0},
 		{id: oldRetrying, wantAttempts: 2},
 	} {
-		entry, err := repo.GetNotificationByID(int(tt.id))
+		entry, err := repo.GetNotificationByID(context.Background(), int(tt.id))
 		if err != nil {
 			t.Fatalf("GetNotificationByID(%d): %v", tt.id, err)
 		}
@@ -130,7 +131,7 @@ func TestPipelineTickExpiresStaleWorkInsteadOfDelivering(t *testing.T) {
 		}
 	}
 
-	youngEntry, err := repo.GetNotificationByID(int(young))
+	youngEntry, err := repo.GetNotificationByID(context.Background(), int(young))
 	if err != nil {
 		t.Fatalf("GetNotificationByID(young): %v", err)
 	}
@@ -141,6 +142,70 @@ func TestPipelineTickExpiresStaleWorkInsteadOfDelivering(t *testing.T) {
 		t.Fatalf("provider Send calls = %d, want 0 (expired rows are not delivered)", got)
 	}
 	t.Logf("expiry evidence: expired=2 recovered=0 provider_calls=0 rows=[pending->failed,retrying->failed] attempts_unchanged=[0,2]")
+}
+
+func TestPipelineTickDoesNotExpireInFlightDelivery(t *testing.T) {
+	repo, db := setupTestRepository(t)
+	defer closeSQLDB(t, db)
+
+	base := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	clock := newFakeClock(base)
+
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseSend := func() { releaseOnce.Do(func() { close(release) }) }
+	provider := &testhelpers.MockProvider{
+		IDFunc:   func() string { return "retry-provider" },
+		TypeFunc: func() string { return "email" },
+		SendFunc: func(ctx context.Context, _ *providers.Notification) error {
+			started <- struct{}{}
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
+	registry := providers.NewRegistry()
+	registerDeliveryProvider(t, registry, provider)
+
+	// The row is already older than the maximum age, but its send is in flight.
+	// Expiry must leave it alone; otherwise the successful send is recorded as
+	// failed ("expired before delivery").
+	id := insertScheduledRow(t, db, repo, storage.StatusPending, base.Add(-2*time.Hour), 0,
+		timePtr(base.Add(-time.Hour)))
+	pipeline := startSchedulerPipeline(t, repo, registry, clock, nil, nil)
+	// Registered after the pipeline cleanup so it runs first (LIFO) and a
+	// failed assertion cannot leave Stop waiting on the blocked provider.
+	t.Cleanup(releaseSend)
+
+	if !pipeline.Enqueue(id) {
+		t.Fatal("Enqueue rejected the due id")
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker never started the delivery")
+	}
+
+	stats, err := pipeline.Tick(context.Background())
+	if err != nil {
+		t.Fatalf("Tick during in-flight delivery: %v", err)
+	}
+	if stats.Expired != 0 {
+		t.Fatalf("tick expired %d row(s) while the send was in flight, want 0", stats.Expired)
+	}
+
+	releaseSend()
+	entry := waitForNotificationState(t, repo, id, storage.StatusSent, 1)
+	if entry.ErrorMessage.String == delivery.ExpiredBeforeDeliveryMessage {
+		t.Fatalf("delivered row recorded error_message = %q", entry.ErrorMessage.String)
+	}
+	if !entry.DeliveredAt.Valid {
+		t.Error("delivered_at is NULL for the in-flight delivery")
+	}
 }
 
 func TestPipelineRecoverLogsCountsAndReenqueues(t *testing.T) {
@@ -178,7 +243,7 @@ func TestPipelineRecoverLogsCountsAndReenqueues(t *testing.T) {
 	}
 
 	waitForNotificationState(t, repo, fresh, storage.StatusSent, 1)
-	staleEntry, err := repo.GetNotificationByID(int(stale))
+	staleEntry, err := repo.GetNotificationByID(context.Background(), int(stale))
 	if err != nil {
 		t.Fatalf("GetNotificationByID(stale): %v", err)
 	}

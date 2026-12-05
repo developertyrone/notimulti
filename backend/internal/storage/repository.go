@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/developertyrone/notimulti/internal/providers"
@@ -232,6 +234,26 @@ func (r *Repository) MarkNotificationFailed(ctx context.Context, id int64, error
 	return affected == 1, nil
 }
 
+// MarkNotificationFailedBeforeSend applies the compare-and-set terminal
+// transition for a failure that happened before any provider call (provider
+// resolution, metadata decoding, an exhausted budget). It does not increment
+// attempts, so a consumer can tell "never sent" from "sent and failed".
+func (r *Repository) MarkNotificationFailedBeforeSend(ctx context.Context, id int64, errorMessage string) (bool, error) {
+	result, err := r.db.ExecContext(ctx, `UPDATE notification_logs
+		SET status = ?, error_message = ?, next_attempt_at = NULL
+		WHERE id = ? AND status IN (?, ?)`,
+		StatusFailed, errorMessage, id, StatusPending, StatusRetrying)
+	if err != nil {
+		return false, fmt.Errorf("mark notification %d failed before send: %w", id, err)
+	}
+
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("mark notification %d failed before send: rows affected: %w", id, err)
+	}
+	return affected == 1, nil
+}
+
 // MarkNotificationRetrying applies the compare-and-set transition to retrying
 // with the next attempt time and the error that caused the retry. It increments
 // attempts, so the count reflects every send made, and clears delivered_at.
@@ -254,6 +276,30 @@ func (r *Repository) MarkNotificationRetrying(ctx context.Context, id int64, nex
 	return affected == 1, nil
 }
 
+// dueScheduledQuery finds due rows for one status. It is executed once per
+// unfinished status on purpose: status IN (...) breaks the index ordering and
+// forces a temporary B-tree, while a single-status predicate is served by
+// idx_status_next_attempt_at with the index satisfying ORDER BY directly.
+const dueScheduledQuery = `SELECT id, next_attempt_at FROM notification_logs
+	WHERE status = ? AND next_attempt_at <= ? AND created_at >= ?
+	ORDER BY next_attempt_at, id
+	LIMIT ?`
+
+// dueLegacyQuery finds pre-migration unfinished rows with no schedule, which
+// are due immediately. Keeping the nullable branch separate stops it from
+// steering the scheduled query onto idx_status_created.
+const dueLegacyQuery = `SELECT id FROM notification_logs
+	WHERE status IN (?, ?) AND next_attempt_at IS NULL AND created_at >= ?
+	ORDER BY id
+	LIMIT ?`
+
+// dueScheduledID pairs a due row id with its schedule time so per-status
+// results can be merged in schedule order.
+type dueScheduledID struct {
+	id   int64
+	next time.Time
+}
+
 // DueNotificationIDs returns the ids of unfinished notifications whose next
 // attempt time has arrived and whose age is within the maximum age window. A
 // legacy pending row with no schedule is treated as due, so recovery cannot
@@ -264,15 +310,72 @@ func (r *Repository) DueNotificationIDs(ctx context.Context, now, createdAfter t
 		return nil, nil
 	}
 
-	rows, err := r.db.QueryContext(ctx, `SELECT id FROM notification_logs
-		WHERE status IN (?, ?)
-			AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-			AND created_at >= ?
-		ORDER BY next_attempt_at, id
-		LIMIT ?`,
-		StatusPending, StatusRetrying, now, createdAfter, limit)
+	// Legacy rows sort before scheduled ones, matching the NULLS-first order of
+	// the historical single query.
+	ids, err := r.legacyDueNotificationIDs(ctx, createdAfter, limit)
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) >= limit {
+		return ids[:limit], nil
+	}
+
+	var scheduled []dueScheduledID
+	for _, status := range []string{StatusPending, StatusRetrying} {
+		due, err := r.scheduledDueIDs(ctx, status, now, createdAfter, limit)
+		if err != nil {
+			return nil, err
+		}
+		scheduled = append(scheduled, due...)
+	}
+
+	sort.Slice(scheduled, func(i, j int) bool {
+		if !scheduled[i].next.Equal(scheduled[j].next) {
+			return scheduled[i].next.Before(scheduled[j].next)
+		}
+		return scheduled[i].id < scheduled[j].id
+	})
+	for _, row := range scheduled {
+		if len(ids) == limit {
+			break
+		}
+		ids = append(ids, row.id)
+	}
+
+	return ids, nil
+}
+
+// scheduledDueIDs runs the index-backed due query for one status.
+func (r *Repository) scheduledDueIDs(ctx context.Context, status string, now, createdAfter time.Time, limit int) ([]dueScheduledID, error) {
+	rows, err := r.db.QueryContext(ctx, dueScheduledQuery, status, now, createdAfter, limit)
 	if err != nil {
 		return nil, fmt.Errorf("select due notifications: %w", err)
+	}
+	defer func() {
+		_ = rows.Close()
+	}()
+
+	var due []dueScheduledID
+	for rows.Next() {
+		var row dueScheduledID
+		if err := rows.Scan(&row.id, &row.next); err != nil {
+			return nil, fmt.Errorf("scan due notification: %w", err)
+		}
+		due = append(due, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate due notifications: %w", err)
+	}
+
+	return due, nil
+}
+
+// legacyDueNotificationIDs returns unscheduled unfinished rows, which predate
+// next_attempt_at and are due immediately.
+func (r *Repository) legacyDueNotificationIDs(ctx context.Context, createdAfter time.Time, limit int) ([]int64, error) {
+	rows, err := r.db.QueryContext(ctx, dueLegacyQuery, StatusPending, StatusRetrying, createdAfter, limit)
+	if err != nil {
+		return nil, fmt.Errorf("select legacy due notifications: %w", err)
 	}
 	defer func() {
 		_ = rows.Close()
@@ -282,12 +385,12 @@ func (r *Repository) DueNotificationIDs(ctx context.Context, now, createdAfter t
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan due notification: %w", err)
+			return nil, fmt.Errorf("scan legacy due notification: %w", err)
 		}
 		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate due notifications: %w", err)
+		return nil, fmt.Errorf("iterate legacy due notifications: %w", err)
 	}
 
 	return ids, nil
@@ -296,12 +399,23 @@ func (r *Repository) DueNotificationIDs(ctx context.Context, now, createdAfter t
 // ExpireUnfinishedNotifications marks unfinished notifications older than the
 // cutoff as failed with the given reason, instead of replaying stale work. It
 // does not increment attempts: expiry is not a delivery attempt. The terminal
-// rows it writes are excluded from later expiry runs.
-func (r *Repository) ExpireUnfinishedNotifications(ctx context.Context, cutoff time.Time, reason string) (int64, error) {
-	result, err := r.db.ExecContext(ctx, `UPDATE notification_logs
+// rows it writes are excluded from later expiry runs. excludeIDs are rows with
+// a send in flight; they must not be failed while the provider may yet succeed.
+func (r *Repository) ExpireUnfinishedNotifications(ctx context.Context, cutoff time.Time, reason string, excludeIDs []int64) (int64, error) {
+	query := `UPDATE notification_logs
 		SET status = ?, error_message = ?, next_attempt_at = NULL
-		WHERE status IN (?, ?) AND created_at < ?`,
-		StatusFailed, reason, StatusPending, StatusRetrying, cutoff)
+		WHERE status IN (?, ?) AND created_at < ?`
+	args := []interface{}{StatusFailed, reason, StatusPending, StatusRetrying, cutoff}
+	if len(excludeIDs) > 0 {
+		placeholders := make([]string, len(excludeIDs))
+		for i, id := range excludeIDs {
+			placeholders[i] = "?"
+			args = append(args, id)
+		}
+		query += " AND id NOT IN (" + strings.Join(placeholders, ", ") + ")"
+	}
+
+	result, err := r.db.ExecContext(ctx, query, args...)
 	if err != nil {
 		return 0, fmt.Errorf("expire unfinished notifications: %w", err)
 	}
@@ -410,13 +524,14 @@ func (r *Repository) GetNotificationHistory(filters HistoryFilters) ([]Notificat
 	return entries, nextCursor, nil
 }
 
-// GetNotificationByID retrieves a specific notification by ID
-func (r *Repository) GetNotificationByID(id int) (*NotificationLogEntry, error) {
+// GetNotificationByID retrieves a specific notification by ID. The read is
+// bounded by ctx, so a cancelled drain can interrupt it.
+func (r *Repository) GetNotificationByID(ctx context.Context, id int) (*NotificationLogEntry, error) {
 	query := `SELECT ` + notificationLogColumns + ` FROM notification_logs WHERE id = ?`
 
 	var entry NotificationLogEntry
 	var isTestInt int
-	err := r.db.QueryRow(query, id).Scan(
+	err := r.db.QueryRowContext(ctx, query, id).Scan(
 		&entry.ID,
 		&entry.ProviderID,
 		&entry.ProviderType,

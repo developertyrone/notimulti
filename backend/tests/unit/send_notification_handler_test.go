@@ -2,6 +2,7 @@ package unit
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -220,7 +221,7 @@ func TestHandleSendNotificationSurvivesImmediateRestart(t *testing.T) {
 		}
 	}()
 
-	entry, err := storage.NewRepository(reopened.GetConn()).GetNotificationByID(id)
+	entry, err := storage.NewRepository(reopened.GetConn()).GetNotificationByID(context.Background(), id)
 	if err != nil {
 		t.Fatalf("read recovered row: %v", err)
 	}

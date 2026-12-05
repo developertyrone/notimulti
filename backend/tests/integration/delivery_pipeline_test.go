@@ -196,7 +196,7 @@ func waitForNotificationStatus(t *testing.T, repo *storage.Repository, id int64,
 
 	deadline := time.Now().Add(15 * time.Second)
 	for {
-		entry, err := repo.GetNotificationByID(int(id))
+		entry, err := repo.GetNotificationByID(context.Background(), int(id))
 		if err != nil {
 			t.Fatalf("GetNotificationByID(%d): %v", id, err)
 		}
@@ -367,26 +367,19 @@ func TestDeliveryFullQueueStillAcceptsRequest(t *testing.T) {
 	waitForNotificationStatus(t, env.repo, firstID, storage.StatusSent)
 	waitForNotificationStatus(t, env.repo, secondID, storage.StatusSent)
 
-	// The skipped row must still exist and stay pending for the scheduler.
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for {
-		entry, err := env.repo.GetNotificationByID(int(thirdID))
-		if err != nil {
-			t.Fatalf("GetNotificationByID(%d): %v", thirdID, err)
-		}
-		if entry == nil {
-			t.Fatal("notification skipped by the full queue was lost")
-		}
-		if entry.Status != storage.StatusPending {
-			t.Fatalf("skipped notification status = %q, want %q", entry.Status, storage.StatusPending)
-		}
-		if entry.Attempts != 0 {
-			t.Fatalf("skipped notification attempts = %d, want 0", entry.Attempts)
-		}
-		if time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	// The skipped row must still exist and be pending before the due-scan runs.
+	skipped, err := env.repo.GetNotificationByID(context.Background(), int(thirdID))
+	if err != nil {
+		t.Fatalf("GetNotificationByID(%d): %v", thirdID, err)
+	}
+	if skipped == nil {
+		t.Fatal("notification skipped by the full queue was lost")
+	}
+	if skipped.Status != storage.StatusPending {
+		t.Fatalf("skipped notification status = %q, want %q", skipped.Status, storage.StatusPending)
+	}
+	if skipped.Attempts != 0 {
+		t.Fatalf("skipped notification attempts = %d, want 0", skipped.Attempts)
 	}
 
 	if calls, _ := provider.stats(); calls != 2 {
@@ -402,9 +395,27 @@ func TestDeliveryFullQueueStillAcceptsRequest(t *testing.T) {
 		t.Fatal("skipped notification was not persisted")
 	}
 
+	// One scheduler tick must pick the skipped row up from the due-scan and
+	// deliver it; the full queue only defers work, it never drops it.
+	stats, err := env.pipeline.Tick(context.Background())
+	if err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	if stats.Recovered != 1 {
+		t.Fatalf("tick recovered = %d, want 1 (the skipped row)", stats.Recovered)
+	}
+	delivered := waitForNotificationStatus(t, env.repo, thirdID, storage.StatusSent)
+	if delivered.Attempts != 1 {
+		t.Fatalf("delivered skipped row attempts = %d, want 1", delivered.Attempts)
+	}
+	if !delivered.DeliveredAt.Valid {
+		t.Error("delivered_at is NULL for the delivered skipped row")
+	}
+	waitForProviderCalls(t, provider, 3)
+
 	calls, _ := provider.stats()
-	t.Logf("full-queue evidence: third_request_status=201 skipped_row_id=%d skipped_row_status=pending skipped_row_attempts=0 persisted=true provider_calls=%d",
-		thirdID, calls)
+	t.Logf("full-queue evidence: third_request_status=201 skipped_row_id=%d pre_tick=pending/0 tick_recovered=%d final_status=%s provider_calls=%d",
+		thirdID, stats.Recovered, delivered.Status, calls)
 }
 
 func TestDeliveryPipelineNoGoroutineGrowthUnderSustainedLoad(t *testing.T) {

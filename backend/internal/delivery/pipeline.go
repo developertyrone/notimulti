@@ -12,6 +12,10 @@ import (
 	"github.com/developertyrone/notimulti/internal/storage"
 )
 
+// outcomePersistTimeout bounds the non-cancelled write that records a
+// successful send after the worker context has been cancelled.
+const outcomePersistTimeout = 5 * time.Second
+
 // ProviderRegistry resolves a provider instance by id.
 type ProviderRegistry interface {
 	Get(id string) (providers.Provider, error)
@@ -19,12 +23,13 @@ type ProviderRegistry interface {
 
 // NotificationStore is the persistence surface the delivery workers need.
 type NotificationStore interface {
-	GetNotificationByID(id int) (*storage.NotificationLogEntry, error)
+	GetNotificationByID(ctx context.Context, id int) (*storage.NotificationLogEntry, error)
 	MarkNotificationSent(ctx context.Context, id int64, deliveredAt time.Time) (bool, error)
 	MarkNotificationFailed(ctx context.Context, id int64, errorMessage string) (bool, error)
+	MarkNotificationFailedBeforeSend(ctx context.Context, id int64, errorMessage string) (bool, error)
 	MarkNotificationRetrying(ctx context.Context, id int64, nextAttemptAt time.Time, errorMessage string) (bool, error)
 	DueNotificationIDs(ctx context.Context, now, createdAfter time.Time, limit int) ([]int64, error)
-	ExpireUnfinishedNotifications(ctx context.Context, cutoff time.Time, reason string) (int64, error)
+	ExpireUnfinishedNotifications(ctx context.Context, cutoff time.Time, reason string, excludeIDs []int64) (int64, error)
 }
 
 // Options configures a Pipeline. Zero values select the documented defaults.
@@ -60,6 +65,9 @@ type Pipeline struct {
 	interval time.Duration
 	tick     <-chan time.Time
 
+	inflightMu sync.Mutex
+	inflight   map[int64]struct{}
+
 	mu              sync.Mutex
 	workerCancel    context.CancelFunc
 	schedCancel     context.CancelFunc
@@ -93,6 +101,7 @@ func NewPipeline(registry ProviderRegistry, store NotificationStore, opts Option
 
 	return &Pipeline{
 		queue:    NewQueue(opts.Capacity),
+		inflight: make(map[int64]struct{}),
 		registry: registry,
 		store:    store,
 		workers:  workers,
@@ -242,10 +251,28 @@ func (p *Pipeline) worker(ctx context.Context) {
 	}
 }
 
+// markInFlight records that the id's send is running. Expiry holds the same
+// lock while it updates the database, so a row cannot be expired between the
+// worker's read and its Send.
+func (p *Pipeline) markInFlight(id int64) {
+	p.inflightMu.Lock()
+	p.inflight[id] = struct{}{}
+	p.inflightMu.Unlock()
+}
+
+func (p *Pipeline) clearInFlight(id int64) {
+	p.inflightMu.Lock()
+	delete(p.inflight, id)
+	p.inflightMu.Unlock()
+}
+
 func (p *Pipeline) deliver(ctx context.Context, id int64) {
 	logger := p.logger.With("notification_id", id)
 
-	entry, err := p.store.GetNotificationByID(int(id))
+	p.markInFlight(id)
+	defer p.clearInFlight(id)
+
+	entry, err := p.store.GetNotificationByID(ctx, int(id))
 	if err != nil {
 		logger.Error("failed to load notification for delivery", "error", err)
 		return
@@ -258,17 +285,24 @@ func (p *Pipeline) deliver(ctx context.Context, id int64) {
 		logger.Debug("skipping notification in a terminal state", "status", entry.Status)
 		return
 	}
+	// A scheduler scan may have read this id as due before a failure persisted
+	// its retry schedule. Enqueueing that stale id must not bypass the backoff.
+	if next, scheduled := nextAttemptTime(entry); scheduled && next.After(p.clock.Now()) {
+		logger.Debug("skipping notification until its next attempt time",
+			"next_attempt_at", next)
+		return
+	}
 	// A lowered budget can leave a retrying row at the limit; fail it without
 	// spending another send.
 	if entry.Attempts >= p.policy.MaxAttempts {
-		p.markFailed(ctx, logger, id, entry.ProviderID,
+		p.markFailedBeforeSend(ctx, logger, id, entry.ProviderID,
 			fmt.Errorf("retry budget exhausted after %d attempts", entry.Attempts))
 		return
 	}
 
 	notification, err := notificationFromEntry(entry)
 	if err != nil {
-		p.markFailed(ctx, logger, id, entry.ProviderID, err)
+		p.markFailedBeforeSend(ctx, logger, id, entry.ProviderID, err)
 		return
 	}
 
@@ -277,25 +311,37 @@ func (p *Pipeline) deliver(ctx context.Context, id int64) {
 		if err == nil {
 			err = fmt.Errorf("provider not registered")
 		}
-		p.markFailed(ctx, logger, id, entry.ProviderID,
+		p.markFailedBeforeSend(ctx, logger, id, entry.ProviderID,
 			fmt.Errorf("resolve provider %s: %w", entry.ProviderID, err))
 		return
 	}
 
 	// Providers apply their own configured timeout to the single send attempt.
 	sendErr := provider.Send(ctx, notification)
+	if sendErr == nil {
+		// A successful send is final: record it even if shutdown cancelled the
+		// worker context while the provider was finishing. Leaving the row
+		// pending would deliver the same message again on the next boot.
+		p.recordSent(ctx, logger, entry, id)
+		return
+	}
 	if ctx.Err() != nil {
 		// Shutdown interrupted the attempt: leave the row pending so recovery
 		// owns it rather than recording a failure caused by our own stop.
 		logger.Warn("delivery interrupted; notification remains pending", "error", sendErr)
 		return
 	}
-	if sendErr != nil {
-		p.handleSendFailure(ctx, logger, entry, sendErr)
-		return
-	}
 
-	applied, err := p.store.MarkNotificationSent(ctx, id, p.clock.Now())
+	p.handleSendFailure(ctx, logger, entry, sendErr)
+}
+
+// recordSent persists a successful delivery with a bounded context that
+// ignores cancellation, so a drain deadline cannot discard a delivered message.
+func (p *Pipeline) recordSent(ctx context.Context, logger *slog.Logger, entry *storage.NotificationLogEntry, id int64) {
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outcomePersistTimeout)
+	defer cancel()
+
+	applied, err := p.store.MarkNotificationSent(persistCtx, id, p.clock.Now())
 	if err != nil {
 		logger.Error("failed to record delivery outcome",
 			"provider_id", entry.ProviderID,
@@ -342,6 +388,27 @@ func (p *Pipeline) handleSendFailure(ctx context.Context, logger *slog.Logger, e
 		"error", sendErr)
 }
 
+// markFailedBeforeSend records a terminal failure for a row whose send never
+// happened, leaving attempts unchanged.
+func (p *Pipeline) markFailedBeforeSend(ctx context.Context, logger *slog.Logger, id int64, providerID string, failure error) {
+	applied, err := p.store.MarkNotificationFailedBeforeSend(ctx, id, failure.Error())
+	if err != nil {
+		logger.Error("failed to record delivery failure",
+			"provider_id", providerID,
+			"error", err)
+		return
+	}
+	if !applied {
+		logger.Warn("delivery transition lost; notification was already terminal",
+			"provider_id", providerID)
+		return
+	}
+
+	logger.Warn("notification delivery failed",
+		"provider_id", providerID,
+		"error", failure)
+}
+
 func (p *Pipeline) markFailed(ctx context.Context, logger *slog.Logger, id int64, providerID string, failure error) {
 	applied, err := p.store.MarkNotificationFailed(ctx, id, failure.Error())
 	if err != nil {
@@ -359,6 +426,19 @@ func (p *Pipeline) markFailed(ctx context.Context, logger *slog.Logger, id int64
 	logger.Warn("notification delivery failed",
 		"provider_id", providerID,
 		"error", failure)
+}
+
+// nextAttemptTime returns the persisted retry schedule, if the row has one.
+// A malformed value is treated as unscheduled so delivery is not stranded.
+func nextAttemptTime(entry *storage.NotificationLogEntry) (time.Time, bool) {
+	if !entry.NextAttemptAt.Valid || entry.NextAttemptAt.String == "" {
+		return time.Time{}, false
+	}
+	next, err := time.Parse(time.RFC3339Nano, entry.NextAttemptAt.String)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return next, true
 }
 
 // notificationFromEntry rebuilds the provider-facing notification from its

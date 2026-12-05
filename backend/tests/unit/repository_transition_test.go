@@ -41,7 +41,7 @@ func TestMarkNotificationSentAppliesOnce(t *testing.T) {
 		t.Fatal("MarkNotificationSent reported no rows affected for a pending row")
 	}
 
-	entry, err := repo.GetNotificationByID(int(id))
+	entry, err := repo.GetNotificationByID(context.Background(), int(id))
 	if err != nil {
 		t.Fatalf("GetNotificationByID: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestMarkNotificationSentAppliesOnce(t *testing.T) {
 		t.Fatal("duplicate MarkNotificationSent reported rows affected")
 	}
 
-	entry, err = repo.GetNotificationByID(int(id))
+	entry, err = repo.GetNotificationByID(context.Background(), int(id))
 	if err != nil {
 		t.Fatalf("GetNotificationByID after duplicate: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestMarkNotificationFailedAppliesOnce(t *testing.T) {
 		t.Fatal("MarkNotificationFailed reported no rows affected for a pending row")
 	}
 
-	entry, err := repo.GetNotificationByID(int(id))
+	entry, err := repo.GetNotificationByID(context.Background(), int(id))
 	if err != nil {
 		t.Fatalf("GetNotificationByID: %v", err)
 	}
@@ -122,11 +122,52 @@ func TestMarkNotificationFailedAppliesOnce(t *testing.T) {
 	if applied {
 		t.Fatal("duplicate MarkNotificationFailed reported rows affected")
 	}
-	if entry, err = repo.GetNotificationByID(int(id)); err != nil {
+	if entry, err = repo.GetNotificationByID(context.Background(), int(id)); err != nil {
 		t.Fatalf("GetNotificationByID after duplicate: %v", err)
 	}
 	if entry.Attempts != 1 || entry.ErrorMessage.String != "provider exploded" {
 		t.Errorf("duplicate failure changed the row: attempts=%d error=%q", entry.Attempts, entry.ErrorMessage.String)
+	}
+}
+
+func TestMarkNotificationFailedBeforeSendDoesNotIncrementAttempts(t *testing.T) {
+	repo, db := setupTestRepository(t)
+	defer closeSQLDB(t, db)
+
+	id := insertPendingForTransition(t, repo)
+
+	applied, err := repo.MarkNotificationFailedBeforeSend(context.Background(), id, "provider not registered")
+	if err != nil {
+		t.Fatalf("MarkNotificationFailedBeforeSend: %v", err)
+	}
+	if !applied {
+		t.Fatal("MarkNotificationFailedBeforeSend reported no rows affected for a pending row")
+	}
+
+	entry, err := repo.GetNotificationByID(context.Background(), int(id))
+	if err != nil {
+		t.Fatalf("GetNotificationByID: %v", err)
+	}
+	if entry.Status != storage.StatusFailed {
+		t.Errorf("status = %q, want %q", entry.Status, storage.StatusFailed)
+	}
+	if entry.Attempts != 0 {
+		t.Errorf("attempts = %d, want 0: no send was made", entry.Attempts)
+	}
+	if entry.ErrorMessage.String != "provider not registered" {
+		t.Errorf("error_message = %q, want the pre-send error", entry.ErrorMessage.String)
+	}
+	if entry.NextAttemptAt.Valid {
+		t.Errorf("next_attempt_at = %+v, want NULL after a terminal transition", entry.NextAttemptAt)
+	}
+
+	// The compare-and-set still rejects an already terminal row.
+	applied, err = repo.MarkNotificationFailedBeforeSend(context.Background(), id, "second failure")
+	if err != nil {
+		t.Fatalf("second MarkNotificationFailedBeforeSend: %v", err)
+	}
+	if applied {
+		t.Fatal("duplicate MarkNotificationFailedBeforeSend reported rows affected")
 	}
 }
 
@@ -170,7 +211,7 @@ func TestNotificationTransitionsAreCompareAndSet(t *testing.T) {
 		t.Fatalf("applied transitions = %d, want exactly 1", appliedCount)
 	}
 
-	entry, err := repo.GetNotificationByID(int(id))
+	entry, err := repo.GetNotificationByID(context.Background(), int(id))
 	if err != nil {
 		t.Fatalf("GetNotificationByID: %v", err)
 	}
@@ -223,7 +264,7 @@ func TestInsertTestNotificationRecordsTestEntries(t *testing.T) {
 				t.Fatalf("InsertTestNotification: %v", err)
 			}
 
-			entry, err := repo.GetNotificationByID(int(id))
+			entry, err := repo.GetNotificationByID(context.Background(), int(id))
 			if err != nil {
 				t.Fatalf("GetNotificationByID: %v", err)
 			}

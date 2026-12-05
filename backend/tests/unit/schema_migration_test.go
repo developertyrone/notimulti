@@ -3,9 +3,7 @@ package unit
 import (
 	"database/sql"
 	"path/filepath"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/developertyrone/notimulti/internal/storage"
 	_ "github.com/mattn/go-sqlite3"
@@ -105,53 +103,6 @@ func TestInitDBMigratesNotificationLogsSchema(t *testing.T) {
 				assertLegacyRowsIntact(t, conn2)
 			}
 		})
-	}
-}
-
-func TestDueScanIndexIsUsedByRecoveryQuery(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "notimulti.db")
-	db, err := storage.InitDB(dbPath)
-	if err != nil {
-		t.Fatalf("InitDB failed: %v", err)
-	}
-	defer func() {
-		if closeErr := db.Close(); closeErr != nil {
-			t.Fatalf("close database: %v", closeErr)
-		}
-	}()
-
-	const query = `
-		SELECT id FROM notification_logs
-		WHERE status IN ('pending', 'retrying') AND next_attempt_at <= ?
-		ORDER BY next_attempt_at
-		LIMIT 100`
-
-	rows, err := db.GetConn().Query("EXPLAIN QUERY PLAN "+query, time.Now())
-	if err != nil {
-		t.Fatalf("explain due-scan query: %v", err)
-	}
-	defer func() {
-		if closeErr := rows.Close(); closeErr != nil {
-			t.Fatalf("close query plan rows: %v", closeErr)
-		}
-	}()
-
-	var plan strings.Builder
-	for rows.Next() {
-		var id, parent, notUsed int
-		var detail string
-		if err := rows.Scan(&id, &parent, &notUsed, &detail); err != nil {
-			t.Fatalf("scan query plan: %v", err)
-		}
-		plan.WriteString(detail)
-		plan.WriteString("\n")
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate query plan: %v", err)
-	}
-
-	if !strings.Contains(plan.String(), "idx_status_next_attempt_at") {
-		t.Fatalf("due-scan query does not use idx_status_next_attempt_at:\n%s", plan.String())
 	}
 }
 

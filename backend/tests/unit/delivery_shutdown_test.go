@@ -88,7 +88,7 @@ func TestPipelineShutdownDrainsQueuedAndInFlightWork(t *testing.T) {
 	// Shutdown returns only after the workers have finished, so every queued
 	// row must already be terminal with no further waiting.
 	for _, id := range ids {
-		entry, err := repo.GetNotificationByID(int(id))
+		entry, err := repo.GetNotificationByID(context.Background(), int(id))
 		if err != nil {
 			t.Fatalf("GetNotificationByID(%d): %v", id, err)
 		}
@@ -105,6 +105,98 @@ func TestPipelineShutdownDrainsQueuedAndInFlightWork(t *testing.T) {
 	pipeline.Stop()
 
 	t.Logf("drain evidence: queued=3 delivered=3 shutdown_error=nil enqueue_after_shutdown=false repeated_shutdown=ok")
+}
+
+func TestPipelinePersistsSentWhenDrainCancelsAfterSuccessfulSend(t *testing.T) {
+	repo, db := setupTestRepository(t)
+	defer closeSQLDB(t, db)
+
+	base := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	clock := newFakeClock(base)
+
+	started := make(chan struct{}, 1)
+	provider := &testhelpers.MockProvider{
+		IDFunc:   func() string { return "retry-provider" },
+		TypeFunc: func() string { return "email" },
+		SendFunc: func(ctx context.Context, _ *providers.Notification) error {
+			started <- struct{}{}
+			// The provider completes successfully at the exact moment the drain
+			// deadline cancels the worker context.
+			<-ctx.Done()
+			return nil
+		},
+	}
+	registry := providers.NewRegistry()
+	registerDeliveryProvider(t, registry, provider)
+
+	id := insertPendingAt(t, repo, base)
+
+	pipeline := delivery.NewPipeline(registry, repo, delivery.Options{
+		Workers:           1,
+		Capacity:          8,
+		Logger:            testDeliveryLogger(),
+		Clock:             clock,
+		Retry:             delivery.DefaultRetryPolicy(),
+		SchedulerInterval: time.Hour,
+	})
+	pipeline.Start(context.Background())
+
+	if !pipeline.Enqueue(id) {
+		t.Fatal("Enqueue rejected the pending id")
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker never started the delivery")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	err := pipeline.Shutdown(ctx)
+	cancel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Shutdown error = %v, want the drain deadline", err)
+	}
+
+	// The send succeeded, so the outcome must be persisted even though our own
+	// context was cancelled. Leaving it pending would re-send on the next boot.
+	entry, err := repo.GetNotificationByID(context.Background(), int(id))
+	if err != nil {
+		t.Fatalf("GetNotificationByID: %v", err)
+	}
+	if entry.Status != storage.StatusSent || entry.Attempts != 1 {
+		t.Fatalf("row after a successful send interrupted by shutdown = %q/attempts %d, want sent/1",
+			entry.Status, entry.Attempts)
+	}
+	if !entry.DeliveredAt.Valid {
+		t.Error("delivered_at is NULL for a sent row")
+	}
+
+	// A fresh boot must not deliver the notification a second time.
+	success, successCalls, _ := scriptedProvider("retry-provider")
+	freshRegistry := providers.NewRegistry()
+	registerDeliveryProvider(t, freshRegistry, success)
+
+	resumed := delivery.NewPipeline(freshRegistry, repo, delivery.Options{
+		Workers:           1,
+		Capacity:          8,
+		Logger:            testDeliveryLogger(),
+		Clock:             clock,
+		Retry:             delivery.DefaultRetryPolicy(),
+		SchedulerInterval: time.Hour,
+	})
+	resumed.Start(context.Background())
+	defer resumed.Stop()
+
+	stats, err := resumed.Recover(context.Background())
+	if err != nil {
+		t.Fatalf("Recover after restart: %v", err)
+	}
+	if stats.Recovered != 0 || stats.Expired != 0 {
+		t.Fatalf("recovery after restart = %+v, want no work", stats)
+	}
+	if got := successCalls.Load(); got != 0 {
+		t.Fatalf("provider Send calls after restart = %d, want 0 (no duplicate delivery)", got)
+	}
 }
 
 func TestPipelineShutdownTimeoutLeavesRemainingWorkResumable(t *testing.T) {
@@ -169,7 +261,7 @@ func TestPipelineShutdownTimeoutLeavesRemainingWorkResumable(t *testing.T) {
 	// Neither row may be recorded as failed: our own shutdown is not a provider
 	// failure, and both must remain resumable.
 	for _, id := range []int64{inFlight, queued} {
-		entry, err := repo.GetNotificationByID(int(id))
+		entry, err := repo.GetNotificationByID(context.Background(), int(id))
 		if err != nil {
 			t.Fatalf("GetNotificationByID(%d): %v", id, err)
 		}
