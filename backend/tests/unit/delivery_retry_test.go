@@ -157,6 +157,8 @@ func TestPipelineSchedulesRetriesUntilBudgetExhausted(t *testing.T) {
 		t.Errorf("error_message after attempt 1 = %q, want %q", entry.ErrorMessage.String, "smtp is down")
 	}
 	assertRetryDelayWithin(t, entry, base, time.Second, 0.2)
+	t.Logf("retry evidence: attempt=1 status=%s attempts=%d next_attempt_at=%s",
+		entry.Status, entry.Attempts, entry.NextAttemptAt.String)
 
 	// Not yet due: a second attempt only happens after the clock moves.
 	clock.Advance(2 * time.Second)
@@ -165,6 +167,8 @@ func TestPipelineSchedulesRetriesUntilBudgetExhausted(t *testing.T) {
 	enqueueEventually(t, pipeline, id)
 	entry = waitForNotificationState(t, repo, id, storage.StatusRetrying, 2)
 	assertRetryDelayWithin(t, entry, clock.Now(), 10*time.Second, 0.2)
+	t.Logf("retry evidence: attempt=2 status=%s attempts=%d next_attempt_at=%s",
+		entry.Status, entry.Attempts, entry.NextAttemptAt.String)
 
 	clock.Advance(20 * time.Second)
 
@@ -177,6 +181,8 @@ func TestPipelineSchedulesRetriesUntilBudgetExhausted(t *testing.T) {
 	if entry.NextAttemptAt.Valid {
 		t.Errorf("next_attempt_at = %+v, want NULL after terminal failure", entry.NextAttemptAt)
 	}
+	t.Logf("retry evidence: terminal status=%s attempts=%d error=%q next_attempt_at=NULL",
+		entry.Status, entry.Attempts, entry.ErrorMessage.String)
 
 	// The terminal row is never sent again, so a fourth failure cannot happen.
 	pipeline.Enqueue(id)
@@ -184,6 +190,7 @@ func TestPipelineSchedulesRetriesUntilBudgetExhausted(t *testing.T) {
 	if got := calls.Load(); got != 3 {
 		t.Fatalf("provider Send calls = %d, want exactly 3", got)
 	}
+	t.Logf("retry evidence: provider_calls=3 attempts_recorded=1,2,3 fourth_failure=never")
 }
 
 func TestPipelineFailsAfterSingleNonRetryableAttempt(t *testing.T) {
@@ -214,6 +221,8 @@ func TestPipelineFailsAfterSingleNonRetryableAttempt(t *testing.T) {
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("provider Send calls = %d, want exactly 1", got)
 	}
+	t.Logf("non-retryable evidence: status=%s attempts=%d provider_calls=1 next_attempt_at=NULL error=%q",
+		entry.Status, entry.Attempts, entry.ErrorMessage.String)
 }
 
 // assertRetryDelayWithin checks that next_attempt_at is attemptAt plus the
@@ -236,4 +245,6 @@ func assertRetryDelayWithin(t *testing.T, entry *storage.NotificationLogEntry, a
 		t.Fatalf("scheduled retry delay = %s (next_attempt_at %s from %s), want within [%s, %s]",
 			delay, got, attemptAt, low, high)
 	}
+	t.Logf("backoff evidence: fake_clock_now=%s nominal=%s scheduled_delay=%s jitter_bounds=[%s,%s]",
+		attemptAt.Format(time.RFC3339), nominal, delay, low, high)
 }

@@ -123,6 +123,9 @@ func setupDeliveryTestEnv(t *testing.T, provider providers.Provider, workers, ca
 		Workers:  workers,
 		Capacity: capacity,
 		Logger:   logger,
+		// These tests cover queue/worker behaviour; keep the due-scan out of
+		// the way so a slow run cannot deliver a row the test expects pending.
+		SchedulerInterval: time.Hour,
 	})
 	pipeline.Start(context.Background())
 

@@ -18,6 +18,8 @@ services:
       - DB_PATH=/app/data/notifications.db
       - LOG_RETENTION_DAYS=7
       - QUEUE_WORKERS=4
+      - QUEUE_MAX_ATTEMPTS=3
+      - QUEUE_MAX_AGE=1h
 
     volumes:
       - ../backend/configs:/app/configs:ro

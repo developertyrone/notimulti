@@ -44,6 +44,10 @@ spec:
           value: "90"
         - name: QUEUE_WORKERS
           value: "4"
+        - name: QUEUE_MAX_ATTEMPTS
+          value: "3"
+        - name: QUEUE_MAX_AGE
+          value: "1h"
         
         # T077: Liveness probe - checks if container is alive
         livenessProbe:

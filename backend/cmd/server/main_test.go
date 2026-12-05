@@ -202,6 +202,54 @@ func TestQueueWorkersFromEnv(t *testing.T) {
 	}
 }
 
+func TestQueueMaxAttemptsFromEnv(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  int
+	}{
+		{name: "unset defaults to 3", value: "", want: 3},
+		{name: "explicit value is used", value: "5", want: 5},
+		{name: "one attempt is allowed", value: "1", want: 1},
+		{name: "zero falls back to default", value: "0", want: 3},
+		{name: "negative falls back to default", value: "-4", want: 3},
+		{name: "invalid value falls back to default", value: "many", want: 3},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("QUEUE_MAX_ATTEMPTS", tt.value)
+			if got := queueMaxAttemptsFromEnv(testLogger()); got != tt.want {
+				t.Fatalf("queueMaxAttemptsFromEnv() = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestQueueMaxAgeFromEnv(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  time.Duration
+	}{
+		{name: "unset defaults to one hour", value: "", want: time.Hour},
+		{name: "explicit duration is used", value: "30m", want: 30 * time.Minute},
+		{name: "hours are accepted", value: "2h", want: 2 * time.Hour},
+		{name: "zero falls back to default", value: "0s", want: time.Hour},
+		{name: "negative falls back to default", value: "-1h", want: time.Hour},
+		{name: "invalid value falls back to default", value: "soon", want: time.Hour},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("QUEUE_MAX_AGE", tt.value)
+			if got := queueMaxAgeFromEnv(testLogger()); got != tt.want {
+				t.Fatalf("queueMaxAgeFromEnv() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestStatusRefreshRunnerRunsAtStartupAndOnInterval(t *testing.T) {
 	refresher := &fakeStatusRefresher{checked: 3}
 	runner := newStatusRefreshRunner(refresher, 10*time.Millisecond, testLogger())

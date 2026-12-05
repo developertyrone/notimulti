@@ -33,6 +33,7 @@ const (
 	// DefaultDrainTimeout bounds the graceful worker drain on shutdown.
 	DefaultDrainTimeout = 10 * time.Second
 
-	// RecoveryBatchSize bounds how many due rows one scan enqueues.
-	RecoveryBatchSize = 100
+	// RecoveryBatchSize bounds how many due rows one scan enqueues. Matching
+	// the queue capacity lets a boot refill an empty buffer in one scan.
+	RecoveryBatchSize = DefaultQueueCapacity
 )

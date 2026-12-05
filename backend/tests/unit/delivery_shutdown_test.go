@@ -3,6 +3,7 @@ package unit
 import (
 	"context"
 	"errors"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -102,6 +103,8 @@ func TestPipelineShutdownDrainsQueuedAndInFlightWork(t *testing.T) {
 	}
 	pipeline.Stop()
 	pipeline.Stop()
+
+	t.Logf("drain evidence: queued=3 delivered=3 shutdown_error=nil enqueue_after_shutdown=false repeated_shutdown=ok")
 }
 
 func TestPipelineShutdownTimeoutLeavesRemainingWorkResumable(t *testing.T) {
@@ -215,4 +218,7 @@ func TestPipelineShutdownTimeoutLeavesRemainingWorkResumable(t *testing.T) {
 
 	resumed.Stop()
 	waitForGoroutines(t, baseline, 5*time.Second)
+
+	t.Logf("shutdown evidence: drain_deadline=100ms remaining_rows=pending/0 resumed=2 delivered=2 goroutines_baseline=%d goroutines_after=%d",
+		baseline, runtime.NumGoroutine())
 }

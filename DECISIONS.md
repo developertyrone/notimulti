@@ -191,3 +191,64 @@ decision says otherwise.
 - **The HTTP response shape is unchanged.** `201` still carries
   `id`/`status: "queued"`/`timestamp`/`message`; the semantic change lives
   behind the endpoint.
+
+## Ticket #41 — Retry schedule, startup recovery, graceful drain
+
+- **Providers now make one attempt per `Send`; retry is durable state.** The
+  in-process 1s/2s loops in Telegram and email are removed, so one worker call
+  is one row attempt and the stored `next_attempt_at` is the only retry
+  schedule. Classification stays with the providers: permanent failures
+  (auth, SMTP 5xx, Telegram 4xx, invalid recipients, failed providers) wrap
+  `providers.ErrNonRetryable`; `providers.IsRetryable` defaults unmarked errors
+  to retryable. The `Provider` interface is unchanged.
+- **Provider-owned timeouts are retryable; caller cancellation is not.** A send
+  that hits the configured `timeout_seconds` is a transient failure and gets a
+  durable retry. When the pipeline context is cancelled (shutdown), the worker
+  leaves the row pending/retrying instead of recording our own stop as a
+  provider failure.
+- **`attempts` counts sends made.** `MarkNotificationRetrying` increments it in
+  the compare-and-set update; expiry does not increment it. With the default
+  budget of 3, the schedule uses the 1s and 10s delays; the 1m entry is kept so
+  a raised `QUEUE_MAX_ATTEMPTS` keeps the documented full schedule.
+- **Jitter is random, time is injected.** Delays use `math/rand/v2` and apply
+  +/-20% around the nominal value. Tests inject a manually advanced `Clock` and
+  assert the persisted `next_attempt_at` falls inside the jitter bounds; no test
+  sleeps for a retry delay.
+- **Startup recovery is an explicit `Pipeline.Recover` call.** `main` starts the
+  workers, calls `Recover`, then serves traffic. The scheduler tick runs the same
+  scan (expire stale rows, enqueue due rows), so recovery and periodic scanning
+  cannot drift. Keeping recovery out of `Start` makes boot order explicit and
+  keeps tests that do not exercise recovery unaffected.
+- **The due scan treats a NULL `next_attempt_at` as due.** Rows created before
+  the column existed would otherwise be stranded in `pending`/`retrying`
+  forever. Normal inserts always set the column, so this only affects legacy
+  rows on the deployed PVC.
+- **Expired rows fail without counting an attempt.** `expired before delivery`
+  is recorded when `created_at` is older than the maximum age, with
+  `next_attempt_at` cleared. The terminal `failed` status is what stops replay;
+  no send is attempted.
+- **The queue tracks buffered and in-flight ids.** A handler enqueue, a startup
+  scan, and a scheduler tick can all see the same pending row; tracking rejects
+  the duplicate until the worker finishes, which is what prevents two
+  concurrent sends for one notification. The compare-and-set transition remains
+  the guard against duplicate state changes.
+- **Shutdown drains for up to 10s, then cancels.** `Shutdown(ctx)` stops intake
+  and the scheduler, closes the queue, and waits for workers to consume buffered
+  ids. If the deadline expires, the worker context is cancelled, no new attempt
+  is started, and unfinished rows stay `pending`/`retrying` for the next boot.
+  `Stop()` applies the documented 10s budget; repeated calls are safe.
+- **Provider resolution and metadata failures stay terminal.** This preserves
+  the ticket #40 decision: a row that cannot be loaded, decoded, or mapped to a
+  provider is failed rather than retried.
+- **Retry bounds are environment overrides with safe fallbacks.**
+  `QUEUE_MAX_ATTEMPTS` is an integer >= 1 (default 3); `QUEUE_MAX_AGE` uses Go
+  duration syntax (default `1h`). Invalid or non-positive values log a WARN and
+  fall back to the default, matching the existing env parsing style.
+- **Lowering `QUEUE_MAX_ATTEMPTS` between restarts fails an over-budget retrying
+  row without another send.** That terminal transition still increments
+  `attempts` once because the repository's failure transition is shared; the
+  count is a config-change artifact, not a delivered attempt.
+- **The HTTP contract is untouched.** No response fields, endpoints, metrics,
+  or rate limiting were added; retry and expiry state remains visible only
+  through the existing `status`/`attempts`/`error_message`/`next_attempt_at`
+  history fields.

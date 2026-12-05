@@ -75,6 +75,7 @@ func TestPipelineTickReenqueuesDueWorkOnly(t *testing.T) {
 	if got := calls.Load(); got != 2 {
 		t.Fatalf("provider Send calls = %d, want 2 (only due rows)", got)
 	}
+	t.Logf("scheduler evidence: recovered=2 expired=0 provider_calls=2 future_row=pending/0")
 }
 
 func TestPipelineTickExpiresStaleWorkInsteadOfDelivering(t *testing.T) {
@@ -139,6 +140,7 @@ func TestPipelineTickExpiresStaleWorkInsteadOfDelivering(t *testing.T) {
 	if got := calls.Load(); got != 0 {
 		t.Fatalf("provider Send calls = %d, want 0 (expired rows are not delivered)", got)
 	}
+	t.Logf("expiry evidence: expired=2 recovered=0 provider_calls=0 rows=[pending->failed,retrying->failed] attempts_unchanged=[0,2]")
 }
 
 func TestPipelineRecoverLogsCountsAndReenqueues(t *testing.T) {
@@ -317,6 +319,8 @@ func TestPipelineRestartResumesUnfinishedWorkOnce(t *testing.T) {
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("provider Send calls after restart = %d, want exactly 1", got)
 	}
+	t.Logf("restart evidence: recovered=1 attempts=1->2 status=%s provider_calls=1 duplicate_transitions=0",
+		entry.Status)
 
 	// Recovery is idempotent once the row is terminal.
 	stats, err = pipeline.Recover(context.Background())
