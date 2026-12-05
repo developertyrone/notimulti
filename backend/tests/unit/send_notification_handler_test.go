@@ -17,7 +17,7 @@ import (
 )
 
 func TestHandleSendNotificationPersistsBeforeResponding(t *testing.T) {
-	server, db := newSendNotificationServer(t)
+	server, db, _ := newSendNotificationServer(t)
 	defer server.Close()
 	defer func() {
 		if err := db.Close(); err != nil {
@@ -113,9 +113,131 @@ func TestHandleSendNotificationPersistsBeforeResponding(t *testing.T) {
 	}
 }
 
+func TestHandleSendNotificationFailsWithoutPersistingOnInsertError(t *testing.T) {
+	server, db, _ := newSendNotificationServer(t)
+	defer server.Close()
+	defer func() {
+		if err := db.Close(); err != nil {
+			t.Fatalf("close database: %v", err)
+		}
+	}()
+
+	// Force every insert to fail while the server keeps running.
+	if _, err := db.GetConn().Exec(`
+		CREATE TRIGGER force_insert_failure
+		BEFORE INSERT ON notification_logs
+		BEGIN
+			SELECT RAISE(ABORT, 'forced insert failure');
+		END;`); err != nil {
+		t.Fatalf("create failure trigger: %v", err)
+	}
+
+	body, err := json.Marshal(map[string]interface{}{
+		"provider_id": "email-send",
+		"recipient":   "user@example.com",
+		"message":     "must not be acknowledged",
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+
+	resp := testhelpers.DoAuthenticated(t, http.MethodPost, server.URL+"/api/v1/notifications", bytes.NewReader(body))
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			t.Fatalf("close POST response: %v", closeErr)
+		}
+	}()
+
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("POST status = %d, want 500 when the insert fails", resp.StatusCode)
+	}
+
+	var response map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
+		t.Fatalf("decode POST response: %v", err)
+	}
+	if response["error"] == nil {
+		t.Error("failed insert response is missing an error field")
+	}
+
+	var count int
+	if err := db.GetConn().QueryRow("SELECT COUNT(*) FROM notification_logs").Scan(&count); err != nil {
+		t.Fatalf("count rows: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("rows = %d, want 0 after a failed insert", count)
+	}
+}
+
+// TestHandleSendNotificationSurvivesImmediateRestart models a process killed
+// right after the 201: nothing is flushed from an in-memory buffer, so the row
+// must already be in the database when it is reopened.
+func TestHandleSendNotificationSurvivesImmediateRestart(t *testing.T) {
+	server, db, dbPath := newSendNotificationServer(t)
+
+	body, err := json.Marshal(map[string]interface{}{
+		"provider_id": "email-send",
+		"recipient":   "user@example.com",
+		"message":     "survive the restart",
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+
+	resp := testhelpers.DoAuthenticated(t, http.MethodPost, server.URL+"/api/v1/notifications", bytes.NewReader(body))
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			t.Fatalf("close POST response: %v", closeErr)
+		}
+	}()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST status = %d, want 201", resp.StatusCode)
+	}
+
+	var created map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+		t.Fatalf("decode POST response: %v", err)
+	}
+	idString, _ := created["id"].(string)
+	id, err := strconv.Atoi(idString)
+	if err != nil {
+		t.Fatalf("id %q is not a row id: %v", idString, err)
+	}
+
+	// Stop the process's HTTP server and database immediately after the 201.
+	server.Close()
+	if err := db.Close(); err != nil {
+		t.Fatalf("close database: %v", err)
+	}
+
+	reopened, err := storage.InitDB(dbPath)
+	if err != nil {
+		t.Fatalf("reopen database: %v", err)
+	}
+	defer func() {
+		if closeErr := reopened.Close(); closeErr != nil {
+			t.Fatalf("close reopened database: %v", closeErr)
+		}
+	}()
+
+	entry, err := storage.NewRepository(reopened.GetConn()).GetNotificationByID(id)
+	if err != nil {
+		t.Fatalf("read recovered row: %v", err)
+	}
+	if entry == nil {
+		t.Fatal("notification acknowledged with 201 was lost after restart")
+	}
+	if entry.Status != storage.StatusPending || entry.Attempts != 0 {
+		t.Fatalf("recovered row status=%q attempts=%d, want pending/0", entry.Status, entry.Attempts)
+	}
+	if !entry.NextAttemptAt.Valid || entry.NextAttemptAt.String == "" {
+		t.Fatalf("recovered row next_attempt_at = %+v, want a non-null timestamp", entry.NextAttemptAt)
+	}
+}
+
 // newSendNotificationServer builds the HTTP API seam with a real SQLite file
-// and a fake provider.
-func newSendNotificationServer(t *testing.T) (*httptest.Server, *storage.DB) {
+// and a fake provider. It also returns the database path for restart tests.
+func newSendNotificationServer(t *testing.T) (*httptest.Server, *storage.DB, string) {
 	t.Helper()
 
 	dbPath := filepath.Join(t.TempDir(), "notifications.db")
@@ -135,5 +257,5 @@ func newSendNotificationServer(t *testing.T) (*httptest.Server, *storage.DB) {
 	}
 
 	router := api.SetupRouter(registry, nil, repo, "dev", testhelpers.NewTestAuthStore(t), false)
-	return httptest.NewServer(router), db
+	return httptest.NewServer(router), db, dbPath
 }
