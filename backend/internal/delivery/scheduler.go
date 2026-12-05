@@ -79,7 +79,7 @@ func (p *Pipeline) scan(ctx context.Context) (RecoveryStats, error) {
 // runScheduler ticks the due-scan until the context is cancelled. An explicit
 // tick channel replaces the ticker so tests control scan timing exactly.
 func (p *Pipeline) runScheduler(ctx context.Context) {
-	defer p.wg.Done()
+	defer p.schedWG.Done()
 
 	var tick <-chan time.Time
 	if p.tick != nil {

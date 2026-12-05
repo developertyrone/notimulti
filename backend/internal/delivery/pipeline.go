@@ -60,10 +60,15 @@ type Pipeline struct {
 	interval time.Duration
 	tick     <-chan time.Time
 
-	mu      sync.Mutex
-	cancel  context.CancelFunc
-	started bool
-	wg      sync.WaitGroup
+	mu              sync.Mutex
+	workerCancel    context.CancelFunc
+	schedCancel     context.CancelFunc
+	started         bool
+	accepting       bool
+	shutdownStarted bool
+	shutdownDone    chan struct{}
+	workerWG        sync.WaitGroup
+	schedWG         sync.WaitGroup
 }
 
 // NewPipeline builds a pipeline. It does not start any goroutines until Start
@@ -100,14 +105,22 @@ func NewPipeline(registry ProviderRegistry, store NotificationStore, opts Option
 }
 
 // Enqueue offers a notification id for delivery without blocking. It reports
-// false when the in-memory buffer is full; the notification stays persisted
-// and is picked up by the scheduler's due-scan instead.
+// false when intake is closed, the in-memory buffer is full, or the id is
+// already buffered or in flight; the notification stays persisted and is
+// picked up by the scheduler's due-scan instead.
 func (p *Pipeline) Enqueue(id int64) bool {
+	p.mu.Lock()
+	accepting := p.accepting
+	p.mu.Unlock()
+
+	if !accepting {
+		return false
+	}
 	return p.queue.Enqueue(id)
 }
 
-// Start launches the worker pool. Workers stop when ctx is cancelled or Stop
-// is called.
+// Start launches the worker pool and the due-scan scheduler. Work stops when
+// ctx is cancelled or Shutdown is called.
 func (p *Pipeline) Start(ctx context.Context) {
 	p.mu.Lock()
 	if p.started {
@@ -115,34 +128,99 @@ func (p *Pipeline) Start(ctx context.Context) {
 		return
 	}
 	p.started = true
-	ctx, cancel := context.WithCancel(ctx)
-	p.cancel = cancel
+	p.accepting = true
+	workerCtx, workerCancel := context.WithCancel(ctx)
+	schedCtx, schedCancel := context.WithCancel(ctx)
+	p.workerCancel = workerCancel
+	p.schedCancel = schedCancel
+	p.shutdownDone = make(chan struct{})
 	p.mu.Unlock()
 
 	for i := 0; i < p.workers; i++ {
-		p.wg.Add(1)
-		go p.worker(ctx)
+		p.workerWG.Add(1)
+		go p.worker(workerCtx)
 	}
-	p.wg.Add(1)
-	go p.runScheduler(ctx)
+	p.schedWG.Add(1)
+	go p.runScheduler(schedCtx)
 }
 
-// Stop cancels the workers and waits for them to exit. Work still queued stays
-// persisted for the next boot or scheduler pass; this is not a drain.
-func (p *Pipeline) Stop() {
+// Shutdown stops intake and the scheduler, closes the queue, and waits for the
+// workers to finish every buffered attempt. If ctx expires first, in-flight
+// sends are cancelled and the remaining rows stay pending/retrying in the
+// database, so the next boot can resume them. It is safe to call repeatedly.
+func (p *Pipeline) Shutdown(ctx context.Context) error {
 	p.mu.Lock()
-	cancel := p.cancel
-	p.started = false
+	if !p.started {
+		p.mu.Unlock()
+		return nil
+	}
+	if p.shutdownStarted {
+		done := p.shutdownDone
+		p.mu.Unlock()
+		select {
+		case <-done:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	p.shutdownStarted = true
+	p.accepting = false
+	schedCancel := p.schedCancel
+	workerCancel := p.workerCancel
+	done := p.shutdownDone
 	p.mu.Unlock()
 
-	if cancel != nil {
-		cancel()
+	if schedCancel != nil {
+		schedCancel()
 	}
-	p.wg.Wait()
+	p.schedWG.Wait()
+
+	p.queue.Close()
+
+	workersDone := make(chan struct{})
+	go func() {
+		p.workerWG.Wait()
+		close(workersDone)
+	}()
+
+	// Prefer a completed drain over a context that happened to expire at the
+	// same moment.
+	select {
+	case <-workersDone:
+		close(done)
+		return nil
+	default:
+	}
+
+	select {
+	case <-workersDone:
+		close(done)
+		return nil
+	case <-ctx.Done():
+		if workerCancel != nil {
+			workerCancel()
+		}
+		<-workersDone
+		close(done)
+		return ctx.Err()
+	}
+}
+
+// Stop drains with the documented default timeout. Anything unfinished after
+// that stays persisted for the next boot.
+func (p *Pipeline) Stop() {
+	ctx, cancel := context.WithTimeout(context.Background(), DefaultDrainTimeout)
+	defer cancel()
+
+	if err := p.Shutdown(ctx); err != nil {
+		p.logger.Warn("delivery drain timed out; unfinished work will resume on restart",
+			"error", err)
+	}
 }
 
 func (p *Pipeline) worker(ctx context.Context) {
-	defer p.wg.Done()
+	defer p.workerWG.Done()
 
 	for {
 		select {
@@ -150,6 +228,12 @@ func (p *Pipeline) worker(ctx context.Context) {
 			return
 		case id, ok := <-p.queue.receive():
 			if !ok {
+				return
+			}
+			// Do not start a new attempt once the drain deadline cancelled the
+			// worker context. The row stays persisted for the next boot.
+			if ctx.Err() != nil {
+				p.queue.Done(id)
 				return
 			}
 			p.deliver(ctx, id)
