@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/developertyrone/notimulti/internal/logging"
 	"github.com/developertyrone/notimulti/internal/providers"
 	"github.com/developertyrone/notimulti/internal/storage"
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 )
 
 // NotificationRequest represents the incoming notification request
@@ -38,8 +38,10 @@ type HealthResponse struct {
 	Timestamp time.Time `json:"timestamp"`
 }
 
-// HandleSendNotification handles POST /api/v1/notifications
-func HandleSendNotification(registry *providers.Registry, logger *storage.NotificationLogger) gin.HandlerFunc {
+// HandleSendNotification handles POST /api/v1/notifications. The notification
+// row is committed synchronously before the 201 is written; delivery is owned
+// by the durable queue, not by this request.
+func HandleSendNotification(registry *providers.Registry, repo *storage.Repository) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req NotificationRequest
 
@@ -71,13 +73,8 @@ func HandleSendNotification(registry *providers.Registry, logger *storage.Notifi
 			return
 		}
 
-		// Generate notification ID
-		notificationID := uuid.New().String()
 		timestamp := time.Now()
-
-		// Create notification object
 		notification := &providers.Notification{
-			ID:         notificationID,
 			ProviderID: req.ProviderID,
 			Recipient:  req.Recipient,
 			Message:    req.Message,
@@ -87,49 +84,22 @@ func HandleSendNotification(registry *providers.Registry, logger *storage.Notifi
 			Timestamp:  timestamp,
 		}
 
-		// Send notification asynchronously
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
+		// Persist before acknowledging. A nil error means the row is committed
+		// and the id may be returned to the caller.
+		id, err := repo.InsertPendingNotification(c.Request.Context(), notification, provider.GetType())
+		if err != nil {
+			logging.LogWithContext(c.Request.Context()).Error("Failed to persist notification",
+				"provider_id", req.ProviderID,
+				"error", err,
+			)
+			c.JSON(http.StatusInternalServerError, gin.H{
+				"error": "failed to persist notification",
+			})
+			return
+		}
 
-			// Track attempts for logging
-			attempts := 1
-			err := provider.Send(ctx, notification)
-
-			// Log to database
-			if logger != nil {
-				status := storage.StatusSent
-				errorMsg := ""
-				deliveredAt := time.Now().Format(time.RFC3339)
-				if err != nil {
-					status = storage.StatusFailed
-					errorMsg = err.Error()
-					deliveredAt = ""
-				}
-
-				logEntry := storage.LogEntry{
-					Notification: notification,
-					Status:       status,
-					ErrorMessage: errorMsg,
-					ProviderType: provider.GetType(),
-					Attempts:     attempts,
-					DeliveredAt:  deliveredAt,
-					IsTest:       false,
-				}
-				logger.Log(logEntry)
-			}
-
-			// Log to console for debugging
-			if err != nil {
-				fmt.Printf("Error sending notification %s: %v\n", notificationID, err)
-			} else {
-				fmt.Printf("Notification %s sent successfully\n", notificationID)
-			}
-		}()
-
-		// Return 201 with notification ID
 		c.JSON(http.StatusCreated, NotificationResponse{
-			ID:        notificationID,
+			ID:        strconv.FormatInt(id, 10),
 			Status:    "queued",
 			Timestamp: timestamp,
 			Message:   "notification queued for delivery",
