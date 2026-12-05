@@ -60,7 +60,7 @@ func TestRepositoryCleanupOldLogs(t *testing.T) {
 			}
 
 			for _, id := range oldIDs {
-				entry, err := repo.GetNotificationByID(id)
+				entry, err := repo.GetNotificationByID(context.Background(), id)
 				if err != nil {
 					t.Fatalf("GetNotificationByID(%d) failed: %v", id, err)
 				}
@@ -69,7 +69,7 @@ func TestRepositoryCleanupOldLogs(t *testing.T) {
 				}
 			}
 			for _, id := range newIDs {
-				entry, err := repo.GetNotificationByID(id)
+				entry, err := repo.GetNotificationByID(context.Background(), id)
 				if err != nil {
 					t.Fatalf("GetNotificationByID(%d) failed: %v", id, err)
 				}

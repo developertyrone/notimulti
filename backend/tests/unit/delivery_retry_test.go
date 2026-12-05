@@ -82,7 +82,7 @@ func waitForNotificationState(t *testing.T, repo *storage.Repository, id int64, 
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		entry, err := repo.GetNotificationByID(int(id))
+		entry, err := repo.GetNotificationByID(context.Background(), int(id))
 		if err != nil {
 			t.Fatalf("GetNotificationByID(%d): %v", id, err)
 		}
@@ -185,12 +185,136 @@ func TestPipelineSchedulesRetriesUntilBudgetExhausted(t *testing.T) {
 		entry.Status, entry.Attempts, entry.ErrorMessage.String)
 
 	// The terminal row is never sent again, so a fourth failure cannot happen.
-	pipeline.Enqueue(id)
-	time.Sleep(50 * time.Millisecond)
+	// Stop drains deterministically, so the enqueued terminal id is processed
+	// before the assertion runs.
+	enqueueEventually(t, pipeline, id)
+	pipeline.Stop()
 	if got := calls.Load(); got != 3 {
 		t.Fatalf("provider Send calls = %d, want exactly 3", got)
 	}
 	t.Logf("retry evidence: provider_calls=3 attempts_recorded=1,2,3 fourth_failure=never")
+}
+
+// staleDueStore simulates the race in which a scheduler scan reads a row as
+// due before a worker failure persists the retry, then enqueues that stale id
+// after the worker has released it.
+type staleDueStore struct {
+	*storage.Repository
+	ids []int64
+}
+
+func (s *staleDueStore) DueNotificationIDs(context.Context, time.Time, time.Time, int) ([]int64, error) {
+	return append([]int64(nil), s.ids...), nil
+}
+
+func TestPipelineSkipsStaleScanEnqueueUntilNextAttemptAt(t *testing.T) {
+	repo, db := setupTestRepository(t)
+	defer closeSQLDB(t, db)
+
+	base := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	clock := newFakeClock(base)
+	// The first attempt fails; the second (the sentinel) succeeds so the test
+	// can observe that the failed row's queue slot has been released.
+	provider, calls, _ := scriptedProvider("retry-provider", fmt.Errorf("smtp is down"), nil)
+	registry := providers.NewRegistry()
+	registerDeliveryProvider(t, registry, provider)
+
+	id := insertPendingAt(t, repo, base)
+	store := &staleDueStore{Repository: repo}
+	pipeline := delivery.NewPipeline(registry, store, delivery.Options{
+		Workers:           1,
+		Capacity:          8,
+		Logger:            testDeliveryLogger(),
+		Clock:             clock,
+		Retry:             delivery.DefaultRetryPolicy(),
+		SchedulerInterval: time.Hour,
+	})
+	pipeline.Start(context.Background())
+	defer pipeline.Stop()
+
+	if !pipeline.Enqueue(id) {
+		t.Fatal("Enqueue rejected the pending id")
+	}
+	entry := waitForNotificationState(t, repo, id, storage.StatusRetrying, 1)
+	assertRetryDelayWithin(t, entry, base, time.Second, 0.2)
+
+	// Drain past the failed row with a sentinel. Once the sentinel is sent, the
+	// single worker has called Done for the failed id, opening the exact window
+	// the scheduler scan can enqueue it in.
+	sentinel := insertPendingAt(t, repo, base)
+	if !pipeline.Enqueue(sentinel) {
+		t.Fatal("Enqueue rejected the sentinel id")
+	}
+	waitForNotificationState(t, repo, sentinel, storage.StatusSent, 1)
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("provider Send calls before the stale scan = %d, want 2", got)
+	}
+
+	// The scan read the id while it was still pending, so it still returns it as
+	// due even though the persisted retry time is in the future.
+	store.ids = []int64{id}
+	stats, err := pipeline.Tick(context.Background())
+	if err != nil {
+		t.Fatalf("Tick: %v", err)
+	}
+	if stats.Recovered != 1 {
+		t.Fatalf("tick recovered = %d, want 1 (the stale id is enqueued)", stats.Recovered)
+	}
+
+	// Stop drains deterministically; the stale enqueue must be skipped because
+	// the row's next_attempt_at has not arrived.
+	pipeline.Stop()
+
+	entry, err = repo.GetNotificationByID(context.Background(), int(id))
+	if err != nil {
+		t.Fatalf("GetNotificationByID: %v", err)
+	}
+	if entry.Status != storage.StatusRetrying || entry.Attempts != 1 {
+		t.Fatalf("stale row after drain = %q/attempts %d, want retrying/1", entry.Status, entry.Attempts)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("provider Send calls = %d, want 2 (the stale scan must not skip the backoff)", got)
+	}
+}
+
+// TestPipelineSucceedsAfterTwoRetryableFailures locks the spec case: two
+// failures followed by a success leave the row sent with attempts = 3.
+func TestPipelineSucceedsAfterTwoRetryableFailures(t *testing.T) {
+	repo, db := setupTestRepository(t)
+	defer closeSQLDB(t, db)
+
+	base := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	clock := newFakeClock(base)
+	provider, calls, _ := scriptedProvider("retry-provider",
+		fmt.Errorf("transient one"), fmt.Errorf("transient two"), nil)
+	registry := providers.NewRegistry()
+	registerDeliveryProvider(t, registry, provider)
+
+	id := insertPendingAt(t, repo, base)
+	pipeline := startRetryPipeline(t, repo, registry, clock, delivery.DefaultRetryPolicy())
+
+	if !pipeline.Enqueue(id) {
+		t.Fatal("Enqueue rejected the pending id")
+	}
+
+	waitForNotificationState(t, repo, id, storage.StatusRetrying, 1)
+	clock.Advance(2 * time.Second)
+	enqueueEventually(t, pipeline, id)
+	waitForNotificationState(t, repo, id, storage.StatusRetrying, 2)
+	clock.Advance(20 * time.Second)
+	enqueueEventually(t, pipeline, id)
+
+	entry := waitForNotificationState(t, repo, id, storage.StatusSent, 3)
+	if !entry.DeliveredAt.Valid || entry.DeliveredAt.String == "" {
+		t.Errorf("delivered_at = %+v, want a timestamp", entry.DeliveredAt)
+	}
+	if entry.NextAttemptAt.Valid {
+		t.Errorf("next_attempt_at = %+v, want NULL after delivery", entry.NextAttemptAt)
+	}
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("provider Send calls = %d, want exactly 3", got)
+	}
+	t.Logf("flap evidence: status=%s attempts=%d provider_calls=3", entry.Status, entry.Attempts)
 }
 
 func TestPipelineFailsAfterSingleNonRetryableAttempt(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -26,7 +27,7 @@ func waitForNotificationStatus(t *testing.T, repo *storage.Repository, id int64,
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		entry, err := repo.GetNotificationByID(int(id))
+		entry, err := repo.GetNotificationByID(context.Background(), int(id))
 		if err != nil {
 			t.Fatalf("GetNotificationByID(%d): %v", id, err)
 		}
@@ -169,11 +170,95 @@ func TestPipelineFailsWhenProviderIsGone(t *testing.T) {
 	}
 
 	entry := waitForNotificationStatus(t, repo, id, storage.StatusFailed)
-	if entry.Attempts != 1 {
-		t.Errorf("attempts = %d, want 1", entry.Attempts)
+	if entry.Attempts != 0 {
+		t.Errorf("attempts = %d, want 0: resolution failed before any send", entry.Attempts)
 	}
 	if entry.ErrorMessage.String == "" {
 		t.Error("error_message is empty, want the provider resolution error")
+	}
+}
+
+func TestPipelineFailsWithoutCountingAttemptWhenMetadataIsInvalid(t *testing.T) {
+	repo, db := setupTestRepository(t)
+	defer closeSQLDB(t, db)
+
+	var calls atomic.Int64
+	registry := providers.NewRegistry()
+	registerDeliveryProvider(t, registry, &testhelpers.MockProvider{
+		IDFunc:   func() string { return "email-transition" },
+		TypeFunc: func() string { return "email" },
+		SendFunc: func(context.Context, *providers.Notification) error {
+			calls.Add(1)
+			return nil
+		},
+	})
+
+	id := insertPendingForTransition(t, repo)
+	if _, err := db.Exec(`UPDATE notification_logs SET metadata = '{not-json' WHERE id = ?`, id); err != nil {
+		t.Fatalf("corrupt metadata: %v", err)
+	}
+
+	pipeline := delivery.NewPipeline(registry, repo, delivery.Options{
+		Workers:  1,
+		Capacity: 8,
+		Logger:   testDeliveryLogger(),
+	})
+	pipeline.Start(context.Background())
+	defer pipeline.Stop()
+
+	if !pipeline.Enqueue(id) {
+		t.Fatal("Enqueue rejected the pending id")
+	}
+
+	entry := waitForNotificationStatus(t, repo, id, storage.StatusFailed)
+	if entry.Attempts != 0 {
+		t.Errorf("attempts = %d, want 0: metadata decoding failed before any send", entry.Attempts)
+	}
+	if !strings.Contains(entry.ErrorMessage.String, "decode notification metadata") {
+		t.Errorf("error_message = %q, want the metadata decode error", entry.ErrorMessage.String)
+	}
+	if got := calls.Load(); got != 0 {
+		t.Errorf("provider Send calls = %d, want 0", got)
+	}
+}
+
+func TestPipelineFailsWithoutCountingAttemptWhenBudgetIsLowered(t *testing.T) {
+	repo, db := setupTestRepository(t)
+	defer closeSQLDB(t, db)
+
+	base := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	clock := newFakeClock(base)
+
+	var calls atomic.Int64
+	registry := providers.NewRegistry()
+	registerDeliveryProvider(t, registry, &testhelpers.MockProvider{
+		IDFunc:   func() string { return "retry-provider" },
+		TypeFunc: func() string { return "email" },
+		SendFunc: func(context.Context, *providers.Notification) error {
+			calls.Add(1)
+			return nil
+		},
+	})
+
+	// A previous, higher budget left the row retrying at today's limit.
+	id := insertScheduledRow(t, db, repo, storage.StatusRetrying, base.Add(-10*time.Minute),
+		delivery.DefaultMaxAttempts, timePtr(base.Add(-time.Second)))
+
+	pipeline := startRetryPipeline(t, repo, registry, clock, delivery.DefaultRetryPolicy())
+	if !pipeline.Enqueue(id) {
+		t.Fatal("Enqueue rejected the due retrying id")
+	}
+
+	entry := waitForNotificationStatus(t, repo, id, storage.StatusFailed)
+	if entry.Attempts != delivery.DefaultMaxAttempts {
+		t.Errorf("attempts = %d, want %d: the lowered-budget path made no send",
+			entry.Attempts, delivery.DefaultMaxAttempts)
+	}
+	if !strings.Contains(entry.ErrorMessage.String, "retry budget exhausted") {
+		t.Errorf("error_message = %q, want the budget-exhausted error", entry.ErrorMessage.String)
+	}
+	if got := calls.Load(); got != 0 {
+		t.Errorf("provider Send calls = %d, want 0", got)
 	}
 }
 

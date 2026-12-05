@@ -105,7 +105,7 @@ func migrate(conn *sql.DB) error {
 func columnExists(conn *sql.DB, table, column string) (bool, error) {
 	rows, err := conn.Query("PRAGMA table_info(" + table + ")")
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("inspect table_info: %w", err)
 	}
 	defer func() {
 		_ = rows.Close()
@@ -116,14 +116,14 @@ func columnExists(conn *sql.DB, table, column string) (bool, error) {
 		var name, columnType string
 		var notNull, defaultValue, primaryKey sql.NullString
 		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
-			return false, err
+			return false, fmt.Errorf("scan table_info: %w", err)
 		}
 		if name == column {
 			return true, nil
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return false, err
+		return false, fmt.Errorf("iterate table_info: %w", err)
 	}
 
 	return false, nil

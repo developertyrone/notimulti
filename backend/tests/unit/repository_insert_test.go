@@ -36,7 +36,7 @@ func TestRepositoryInsertPendingNotification(t *testing.T) {
 		t.Fatalf("InsertPendingNotification returned id %d, want positive", id)
 	}
 
-	entry, err := repo.GetNotificationByID(int(id))
+	entry, err := repo.GetNotificationByID(context.Background(), int(id))
 	if err != nil {
 		t.Fatalf("GetNotificationByID failed: %v", err)
 	}

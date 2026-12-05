@@ -1,6 +1,7 @@
 package unit
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -97,7 +98,7 @@ func TestSendNotificationEnqueuesPersistedID(t *testing.T) {
 	if len(ids) != 1 {
 		t.Fatalf("enqueued ids = %v, want exactly the persisted id", ids)
 	}
-	entry, err := repo.GetNotificationByID(int(ids[0]))
+	entry, err := repo.GetNotificationByID(context.Background(), int(ids[0]))
 	if err != nil {
 		t.Fatalf("GetNotificationByID: %v", err)
 	}

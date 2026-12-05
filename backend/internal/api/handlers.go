@@ -298,7 +298,7 @@ func HandleGetNotificationDetail(repo *storage.Repository) gin.HandlerFunc {
 		}
 
 		// Get notification by ID
-		notification, err := repo.GetNotificationByID(id)
+		notification, err := repo.GetNotificationByID(c.Request.Context(), id)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"error": "failed to retrieve notification",
