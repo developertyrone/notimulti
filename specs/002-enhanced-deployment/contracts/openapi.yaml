@@ -152,7 +152,14 @@ paths:
   /notifications:
     post:
       summary: Send a notification
-      description: Submit a notification request to be delivered through the specified provider
+      description: |
+        Submit a notification for asynchronous delivery through the specified
+        provider. A `201 Created` response means the notification has been
+        persisted to the server's database and queued for delivery; it does not
+        mean the provider has received it. Delivery happens in the background
+        and is retried on retryable failures, bounded by the configured maximum
+        attempts and maximum age. If persistence fails, the request fails and
+        no notification id is issued.
       operationId: sendNotification
       tags:
         - Notifications
@@ -183,7 +190,7 @@ paths:
                   priority: "normal"
       responses:
         '201':
-          description: Notification request accepted and logged
+          description: Notification persisted and queued; delivery happens asynchronously and is retried on retryable failures
           headers:
             X-Request-ID:
               schema:
