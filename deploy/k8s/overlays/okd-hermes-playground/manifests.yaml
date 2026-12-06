@@ -34,7 +34,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       containers:
       - name: notimulti
-        image: docker.io/developertyrone/notimulti:1.0.18
+        image: docker.io/developertyrone/notimulti:1.0.19
         imagePullPolicy: IfNotPresent
         # Bypass /entrypoint.sh, which su-execs to UID 1000 and is rejected
         # by restricted-v2 (setgroups: Operation not permitted).
