@@ -10,9 +10,6 @@ linters:
     rules:
       - linters:
           - errcheck
-        text: Error return value of nl\.flushBatch is not checked
-      - linters:
-          - errcheck
         text: Error return value of registry\.Register is not checked
       - linters:
           - errcheck

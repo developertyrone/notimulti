@@ -17,7 +17,6 @@ import (
 
 const (
 	telegramDefaultTimeout = 5 * time.Second
-	telegramMaxAttempts    = 3
 )
 
 // TelegramProvider implements the Provider interface for Telegram Bot API
@@ -67,19 +66,20 @@ func NewTelegramProvider(id string, config *TelegramConfig) (*TelegramProvider, 
 	}, nil
 }
 
-// Send sends a notification via Telegram with retry logic
+// Send sends a notification via Telegram. It performs exactly one delivery
+// attempt; the durable delivery queue owns the retry schedule.
 func (tp *TelegramProvider) Send(ctx context.Context, notification *Notification) error {
 	if notification == nil {
-		return fmt.Errorf("notification cannot be nil")
+		return fmt.Errorf("%w: notification cannot be nil", ErrNonRetryable)
 	}
 
 	if notification.Recipient == "" {
-		return fmt.Errorf("recipient (chat_id) cannot be empty")
+		return fmt.Errorf("%w: recipient (chat_id) cannot be empty", ErrNonRetryable)
 	}
 
 	chatID, err := parseChatID(notification.Recipient)
 	if err != nil {
-		return fmt.Errorf("invalid chat_id: %w", err)
+		return fmt.Errorf("%w: invalid chat_id: %w", ErrNonRetryable, err)
 	}
 
 	// Prepare message with optional parse mode
@@ -93,47 +93,34 @@ func (tp *TelegramProvider) Send(ctx context.Context, notification *Notification
 		text = fmt.Sprintf("<b>%s</b>\n\n%s", notification.Subject, notification.Message)
 	}
 
-	// Bound the whole send (attempts and backoff) by the configured timeout.
-	ctx, cancel := context.WithTimeout(ctx, tp.timeout)
+	// Bound this single attempt by the configured timeout. Retrying is owned by
+	// the durable delivery queue, which stores the next attempt time.
+	sendCtx, cancel := context.WithTimeout(ctx, tp.timeout)
 	defer cancel()
 
-	// Retry logic with exponential backoff: 1s, 2s (the 4s slot is kept for
-	// the documented 1s/2s/4s schedule but is not reached with three attempts).
-	backoff := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
-	var lastErr error
-
-	for attempt := 0; attempt < telegramMaxAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("context cancelled: %w", err)
-		}
-
-		_, err := tp.bot.SendMessageWithContext(ctx, chatID, text, &gotgbot.SendMessageOpts{
-			ParseMode: parseMode,
-		})
-		if err == nil {
-			return nil
-		}
-
-		lastErr = err
-
-		// Check if error is retryable
-		if !isRetryableError(err) {
-			return fmt.Errorf("non-retryable error: %w", err)
-		}
-
-		// Sleep with exponential backoff if not the last attempt
-		if attempt < telegramMaxAttempts-1 {
-			timer := time.NewTimer(backoff[attempt])
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-				return fmt.Errorf("context cancelled during retry: %w", ctx.Err())
-			}
-		}
+	_, err = tp.bot.SendMessageWithContext(sendCtx, chatID, text, &gotgbot.SendMessageOpts{
+		ParseMode: parseMode,
+	})
+	if err == nil {
+		return nil
 	}
 
-	return fmt.Errorf("failed after 3 retries: %w", lastErr)
+	// The caller cancelled (for example during shutdown): surface its context
+	// error so the pipeline can leave the row resumable.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("context cancelled: %w", ctxErr)
+	}
+
+	// The provider's own deadline is transient; the durable retry policy owns
+	// the next attempt.
+	if ctxErr := sendCtx.Err(); ctxErr != nil {
+		return fmt.Errorf("send timed out: %w", ctxErr)
+	}
+
+	if !isRetryableError(err) {
+		return fmt.Errorf("%w: %w", ErrNonRetryable, err)
+	}
+	return err
 }
 
 // GetStatus returns the current status of the provider.

@@ -2,6 +2,7 @@ package unit
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -40,6 +41,21 @@ func TestRepositoryHistoryAndCursor(t *testing.T) {
 	}
 }
 
+func TestRepositoryGetNotificationByIDHonoursContext(t *testing.T) {
+	repo, db := setupTestRepository(t)
+	defer closeSQLDB(t, db)
+
+	id := insertLog(t, db, "email-ctx", "email", storage.StatusPending, time.Now(), false)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := repo.GetNotificationByID(ctx, id)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("GetNotificationByID with a cancelled context returned %v, want context.Canceled", err)
+	}
+}
+
 func TestRepositoryGetNotificationByIDAndCleanup(t *testing.T) {
 	repo, db := setupTestRepository(t)
 	defer closeSQLDB(t, db)
@@ -47,7 +63,7 @@ func TestRepositoryGetNotificationByIDAndCleanup(t *testing.T) {
 	created := time.Now().Add(-48 * time.Hour)
 	id := insertLog(t, db, "email-2", "email", storage.StatusFailed, created, true)
 
-	entry, err := repo.GetNotificationByID(id)
+	entry, err := repo.GetNotificationByID(context.Background(), id)
 	if err != nil {
 		t.Fatalf("GetNotificationByID failed: %v", err)
 	}
@@ -70,7 +86,7 @@ func TestRepositoryGetNotificationByIDAndCleanup(t *testing.T) {
 		t.Fatalf("expected logs to be deleted, remaining=%d", count)
 	}
 
-	entry, err = repo.GetNotificationByID(id)
+	entry, err = repo.GetNotificationByID(context.Background(), id)
 	if err != nil {
 		t.Fatalf("GetNotificationByID after cleanup failed: %v", err)
 	}

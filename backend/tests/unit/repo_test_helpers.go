@@ -26,6 +26,13 @@ func setupTestRepository(t *testing.T) (*storage.Repository, *sql.DB) {
 	return storage.NewRepository(db), db
 }
 
+func closeSQLDB(tb testing.TB, db *sql.DB) {
+	tb.Helper()
+	if err := db.Close(); err != nil {
+		tb.Fatalf("Failed to close test database: %v", err)
+	}
+}
+
 // insertLog creates a minimal notification log entry returning its ID.
 func insertLog(t *testing.T, db *sql.DB, providerID, providerType, status string, created time.Time, isTest bool) int {
 	t.Helper()

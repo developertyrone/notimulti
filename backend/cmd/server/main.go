@@ -16,6 +16,7 @@ import (
 	"github.com/developertyrone/notimulti/internal/api"
 	"github.com/developertyrone/notimulti/internal/auth"
 	"github.com/developertyrone/notimulti/internal/config"
+	"github.com/developertyrone/notimulti/internal/delivery"
 	"github.com/developertyrone/notimulti/internal/logging"
 	"github.com/developertyrone/notimulti/internal/providers"
 	"github.com/developertyrone/notimulti/internal/storage"
@@ -63,18 +64,6 @@ func main() {
 		}
 	}()
 	logger.Info("Database initialized", "path", dbPath)
-
-	// Initialize notification logger
-	notifLogger, err := storage.NewNotificationLogger(dbWrapper.GetConn())
-	if err != nil {
-		logger.Error("Failed to initialize notification logger", "error", err)
-		os.Exit(1)
-	}
-	defer func() {
-		if err := notifLogger.Close(); err != nil {
-			logger.Error("Failed to close notification logger", "error", err)
-		}
-	}()
 
 	// Initialize repository for notification history queries
 	repo := storage.NewRepository(dbWrapper.GetConn())
@@ -191,6 +180,34 @@ func main() {
 
 	logger.Info("Provider registry initialized", "count", registry.Count())
 
+	// Start the delivery pipeline: persisted ids flow through a bounded queue
+	// into a fixed worker pool. Queue pressure degrades throughput, never
+	// acceptance; undelivered rows remain for the scheduler.
+	queueWorkers := queueWorkersFromEnv(logger)
+	queueMaxAttempts := queueMaxAttemptsFromEnv(logger)
+	queueMaxAge := queueMaxAgeFromEnv(logger)
+	pipeline := delivery.NewPipeline(registry, repo, delivery.Options{
+		Workers:  queueWorkers,
+		Capacity: delivery.DefaultQueueCapacity,
+		Logger:   logger,
+		Retry: delivery.RetryPolicy{
+			MaxAttempts: queueMaxAttempts,
+			MaxAge:      queueMaxAge,
+		},
+	})
+	pipeline.Start(context.Background())
+	defer pipeline.Stop()
+	logger.Info("Delivery pipeline started",
+		"workers", queueWorkers,
+		"queue_capacity", delivery.DefaultQueueCapacity,
+		"max_attempts", queueMaxAttempts,
+		"max_age", queueMaxAge)
+
+	// Resume work left behind by the previous process. Stale rows are expired
+	// and due rows are enqueued; Recover logs its own failure, so startup
+	// continues without logging the same error twice.
+	_, _ = pipeline.Recover(context.Background())
+
 	// Keep the registry's cached provider statuses fresh in the background.
 	statusRefreshSeconds := statusRefreshSecondsFromEnv(logger)
 	registry.SetStatusTTL(time.Duration(statusRefreshSeconds) * time.Second)
@@ -207,7 +224,7 @@ func main() {
 	logger.Info("Configuration watcher started", "directory", configDir)
 
 	// Setup API router and serve frontend from built assets (copied into /app/cmd/server/dist)
-	router := api.SetupRouter(registry, notifLogger, repo, Version, keyStore, authDisabled)
+	router := api.SetupRouter(registry, repo, pipeline, Version, keyStore, authDisabled)
 	api.ServeFrontendFromDisk(router, "./cmd/server/dist")
 
 	// Get server port
@@ -259,6 +276,9 @@ func main() {
 	if err := server.Shutdown(ctx); err != nil {
 		logger.Error("Server forced to shutdown", "error", err)
 	}
+
+	// Stop delivery workers before closing providers and the database.
+	pipeline.Stop()
 
 	// Close all providers
 	for _, provider := range registry.List() {
@@ -379,6 +399,76 @@ func retentionDaysFromEnv(logger *slog.Logger) int {
 	}
 
 	return days
+}
+
+// queueWorkersFromEnv reads QUEUE_WORKERS, defaulting to 4 when unset or
+// invalid and clamping out-of-range values to 1..32.
+func queueWorkersFromEnv(logger *slog.Logger) int {
+	raw := os.Getenv("QUEUE_WORKERS")
+	if raw == "" {
+		return delivery.DefaultWorkers
+	}
+
+	workers, err := strconv.Atoi(raw)
+	if err != nil {
+		logger.Warn("Invalid QUEUE_WORKERS; using default",
+			"value", raw,
+			"default", delivery.DefaultWorkers)
+		return delivery.DefaultWorkers
+	}
+
+	if workers < delivery.MinWorkers {
+		logger.Warn("QUEUE_WORKERS below minimum; clamping",
+			"value", workers,
+			"minimum", delivery.MinWorkers)
+		return delivery.MinWorkers
+	}
+	if workers > delivery.MaxWorkers {
+		logger.Warn("QUEUE_WORKERS above maximum; clamping",
+			"value", workers,
+			"maximum", delivery.MaxWorkers)
+		return delivery.MaxWorkers
+	}
+
+	return workers
+}
+
+// queueMaxAttemptsFromEnv reads QUEUE_MAX_ATTEMPTS, defaulting to 3 when unset
+// or invalid. The value is the total number of sends for one notification.
+func queueMaxAttemptsFromEnv(logger *slog.Logger) int {
+	raw := os.Getenv("QUEUE_MAX_ATTEMPTS")
+	if raw == "" {
+		return delivery.DefaultMaxAttempts
+	}
+
+	attempts, err := strconv.Atoi(raw)
+	if err != nil || attempts < 1 {
+		logger.Warn("Invalid QUEUE_MAX_ATTEMPTS; using default",
+			"value", raw,
+			"default", delivery.DefaultMaxAttempts)
+		return delivery.DefaultMaxAttempts
+	}
+
+	return attempts
+}
+
+// queueMaxAgeFromEnv reads QUEUE_MAX_AGE as a Go duration, defaulting to 1h
+// when unset, invalid, or non-positive.
+func queueMaxAgeFromEnv(logger *slog.Logger) time.Duration {
+	raw := os.Getenv("QUEUE_MAX_AGE")
+	if raw == "" {
+		return delivery.DefaultMaxAge
+	}
+
+	age, err := time.ParseDuration(raw)
+	if err != nil || age <= 0 {
+		logger.Warn("Invalid QUEUE_MAX_AGE; using default",
+			"value", raw,
+			"default", delivery.DefaultMaxAge)
+		return delivery.DefaultMaxAge
+	}
+
+	return age
 }
 
 // statusRefresher is the slice of the provider registry the refresh loop

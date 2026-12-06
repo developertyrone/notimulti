@@ -87,38 +87,40 @@ func TestEmailTLSPolicyMapping(t *testing.T) {
 	}
 }
 
-func TestEmailSendRetryPolicy(t *testing.T) {
+// TestEmailSendMakesOneAttemptAndClassifiesFailure pins the durable-queue
+// contract: Send performs exactly one delivery attempt and only classifies the
+// failure for the caller. Scheduling the retry belongs to the delivery
+// pipeline, not to the provider.
+func TestEmailSendMakesOneAttemptAndClassifiesFailure(t *testing.T) {
 	tests := []struct {
 		name           string
 		config         smtpStubConfig
 		mutate         func(*providers.EmailConfig)
 		wantAttempts   int32
 		wantErr        bool
-		minElapsed     time.Duration
-		maxElapsed     time.Duration
+		wantRetryable  bool
 		wantErrContain string
 	}{
 		{
 			name:         "succeeds on first attempt",
 			wantAttempts: 1,
-			maxElapsed:   800 * time.Millisecond,
 		},
 		{
-			name:         "retries temporary SMTP 4xx",
-			config:       smtpStubConfig{rcptCodes: []int{451, 250}},
-			wantAttempts: 2,
-			minElapsed:   900 * time.Millisecond,
-			maxElapsed:   3 * time.Second,
+			name:          "temporary SMTP 4xx is retryable and not retried in-process",
+			config:        smtpStubConfig{rcptCodes: []int{451, 250}},
+			wantAttempts:  1,
+			wantErr:       true,
+			wantRetryable: true,
 		},
 		{
-			name:         "does not retry permanent SMTP 5xx",
-			config:       smtpStubConfig{rcptCodes: []int{550}},
-			wantAttempts: 1,
-			wantErr:      true,
-			maxElapsed:   800 * time.Millisecond,
+			name:          "permanent SMTP 5xx is not retryable",
+			config:        smtpStubConfig{rcptCodes: []int{550}},
+			wantAttempts:  1,
+			wantErr:       true,
+			wantRetryable: false,
 		},
 		{
-			name:   "does not retry auth failure",
+			name:   "auth failure is not retryable",
 			config: smtpStubConfig{authCode: 535},
 			mutate: func(config *providers.EmailConfig) {
 				config.Username = "user@example.com"
@@ -126,16 +128,15 @@ func TestEmailSendRetryPolicy(t *testing.T) {
 			},
 			wantAttempts:   0,
 			wantErr:        true,
-			maxElapsed:     800 * time.Millisecond,
+			wantRetryable:  false,
 			wantErrContain: "auth",
 		},
 		{
-			name:         "exhausts three attempts on persistent 4xx",
-			config:       smtpStubConfig{rcptCodes: []int{451}},
-			wantAttempts: 3,
-			wantErr:      true,
-			minElapsed:   2900 * time.Millisecond,
-			maxElapsed:   6 * time.Second,
+			name:          "persistent 4xx is retryable after one attempt",
+			config:        smtpStubConfig{rcptCodes: []int{451}},
+			wantAttempts:  1,
+			wantErr:       true,
+			wantRetryable: true,
 		},
 	}
 
@@ -144,13 +145,11 @@ func TestEmailSendRetryPolicy(t *testing.T) {
 			server := newSMTPStubServer(t, tt.config)
 			provider := newStubEmailProvider(t, server, tt.mutate)
 
-			start := time.Now()
 			err := provider.Send(context.Background(), &providers.Notification{
 				ID:        "notif-retry",
 				Recipient: "ops@example.com",
 				Message:   "hello",
 			})
-			elapsed := time.Since(start)
 
 			if tt.wantErr && err == nil {
 				t.Fatal("expected send to fail")
@@ -164,17 +163,14 @@ func TestEmailSendRetryPolicy(t *testing.T) {
 			if got := server.attemptCount(); got != tt.wantAttempts {
 				t.Fatalf("delivery attempts = %d, want %d", got, tt.wantAttempts)
 			}
-			if elapsed < tt.minElapsed {
-				t.Fatalf("send returned after %s, want at least %s (backoff)", elapsed, tt.minElapsed)
-			}
-			if tt.maxElapsed > 0 && elapsed > tt.maxElapsed {
-				t.Fatalf("send took %s, want at most %s", elapsed, tt.maxElapsed)
+			if tt.wantErr && providers.IsRetryable(err) != tt.wantRetryable {
+				t.Fatalf("IsRetryable(%v) = %v, want %v", err, providers.IsRetryable(err), tt.wantRetryable)
 			}
 		})
 	}
 }
 
-func TestEmailSendRetriesNetworkFailure(t *testing.T) {
+func TestEmailNetworkFailureIsRetryableAfterOneAttempt(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("failed to reserve a port: %v", err)
@@ -198,13 +194,11 @@ func TestEmailSendRetriesNetworkFailure(t *testing.T) {
 		_ = provider.Close()
 	})
 
-	start := time.Now()
 	sendErr := provider.Send(context.Background(), &providers.Notification{
 		ID:        "notif-network",
 		Recipient: "ops@example.com",
 		Message:   "hello",
 	})
-	elapsed := time.Since(start)
 
 	if sendErr == nil {
 		t.Fatal("expected send to fail when the SMTP endpoint is closed")
@@ -212,11 +206,8 @@ func TestEmailSendRetriesNetworkFailure(t *testing.T) {
 	if !strings.Contains(sendErr.Error(), strconv.Itoa(port)) {
 		t.Fatalf("error = %v, want it to mention the endpoint port %d", sendErr, port)
 	}
-	if elapsed < 2900*time.Millisecond {
-		t.Fatalf("send returned after %s, want at least 2.9s (three attempts with 1s/2s backoff)", elapsed)
-	}
-	if elapsed > 6*time.Second {
-		t.Fatalf("send took %s, want at most 6s", elapsed)
+	if !providers.IsRetryable(sendErr) {
+		t.Fatalf("network failure = %v, want it classified as retryable", sendErr)
 	}
 }
 
@@ -240,6 +231,7 @@ func TestEmailSendPreservesMessageShape(t *testing.T) {
 				Recipient: "ops@example.com",
 				Subject:   tt.subject,
 				Message:   "deploy finished",
+				Timestamp: time.Now(),
 			})
 			if err != nil {
 				t.Fatalf("expected send to succeed, got %v", err)

@@ -29,9 +29,10 @@ func NewFailedProvider(id, providerType string, initError error) *FailedProvider
 	}
 }
 
-// Send always returns an error for failed providers
+// Send always returns a non-retryable error for failed providers: the
+// configuration error is not fixed by retrying the send.
 func (fp *FailedProvider) Send(ctx context.Context, notification *Notification) error {
-	return fmt.Errorf("provider is in error state: %s", fp.errorMessage)
+	return fmt.Errorf("%w: provider is in error state: %s", ErrNonRetryable, fp.errorMessage)
 }
 
 // GetStatus returns the error status

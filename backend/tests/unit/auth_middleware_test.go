@@ -48,7 +48,7 @@ func newAuthTestServer(t *testing.T, store api.APIKeyStore, authDisabled bool) *
 	}
 	repo := storage.NewRepository(db)
 
-	router := api.SetupRouter(registry, nil, repo, "dev", store, authDisabled)
+	router := api.SetupRouter(registry, repo, nil, "dev", store, authDisabled)
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
 	return server

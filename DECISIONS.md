@@ -115,3 +115,140 @@ decision says otherwise.
   so they cannot auto-download the newer toolchain. This also upgraded the
   `golang.org/x/*` family and cleared 54 pre-existing OSV advisories (see
   `docs/DEPENDENCY_AUDIT.md`).
+
+## Ticket #39 — Persist before acknowledging
+
+- **The request path no longer starts a delivery goroutine.** Ticket #39 owns
+  the durable insert; the queue and workers are later tickets. Keeping the old
+  fire-and-forget send would write a second history row for the same request
+  and leave the acknowledged `pending` row permanently untruthful. Until the
+  queue lands on this feature branch, an accepted notification is stored but
+  not delivered. The HTTP response shape is unchanged, so clients see the same
+  contract.
+- **The response `id` is the SQLite row id rendered as a string.** The existing
+  field is a JSON string and must stay one; using the persisted primary key
+  lets callers correlate the 201 with `GET /notifications/:id` and history.
+- **The insert is a single autocommit `ExecContext`.** "Committed before the
+  201" means the call returned successfully; an explicit transaction around one
+  statement would add ceremony without changing durability. A failed insert
+  returns HTTP 500 with a generic error, never a 201.
+- **Migration order is table → column → indexes.** `CREATE TABLE IF NOT EXISTS`
+  cannot add columns to the deployed PVC's existing table, so `InitDB` creates
+  the base table, checks `PRAGMA table_info`, adds `next_attempt_at` with
+  `ALTER TABLE` only when absent, then creates the indexes (including the
+  `(status, next_attempt_at)` due-scan index). No table rewrite or row changes.
+- **`next_attempt_at` is additive in history/detail responses.** The existing
+  flattened nullable fields are unchanged; the new nullable field is exposed so
+  the persisted scheduling state is observable. `NULL` is serialized as `null`
+  through the existing `NullString` type.
+- **Nil metadata keeps the previous empty-string storage.** The retired
+  `NotificationLogger` wrote `""` when metadata was absent; the repository
+  insert preserves that representation rather than introducing `null` or
+  `{}`.
+
+## Ticket #40 — Bounded queue + worker pool
+
+- **The batched `NotificationLogger` is deleted, not repurposed.** Notification
+  rows are written once, synchronously: the request path inserts `pending`;
+  workers apply the terminal transition. Provider test entries keep their
+  history by calling the repository directly (`is_test = 1`, `attempts = 1`).
+  There is no post-hoc write and no full-buffer drop path left to test.
+- **Workers rely on the provider's own timeout.** `Provider.Send` already wraps
+  the whole send in `context.WithTimeout` using the configured
+  `timeout_seconds`; the interface stays unchanged, so the worker passes its
+  pipeline context through rather than imposing a second, conflicting deadline.
+- **Queue capacity is fixed at 1024; only the worker count is configurable.**
+  The brief fixes the buffer at ~1024 and makes `QUEUE_WORKERS` the operator
+  knob (default 4, clamped to 1–32, invalid values fall back to 4, matching the
+  `STATUS_REFRESH_SECONDS` parsing style).
+- **A full queue skips the enqueue, never the request.** The handler logs a WARN
+  with the notification id and still returns `201`; the row stays `pending` for
+  the scheduler's due-scan. With the scheduler landing in ticket #41, a skipped
+  row is intentionally not retried by this branch.
+- **Terminal rows are skipped before calling the provider.** A duplicate queue
+  entry for an already `sent`/`failed` row returns without a provider call; the
+  compare-and-set update is the second line of defence and is what prevents a
+  duplicate transition from incrementing `attempts` twice.
+- **`attempts` increments inside the CAS update.** It is not set to a constant:
+  each winning transition executes `attempts = attempts + 1`, so a first-try
+  delivery records 1 and a duplicate (lost-race) transition records nothing.
+- **Shutdown uses context cancellation, not a drain.** `Pipeline.Stop` cancels
+  the worker context and waits; an interrupted send leaves the row `pending`
+  for recovery rather than writing a failure caused by our own shutdown.
+  Graceful drain and startup recovery remain ticket #41.
+- **Provider resolution failures are terminal failures.** If a worker cannot
+  load the row or resolve its provider, the row moves to `failed` with the
+  resolution error (when the row exists); an unreadable metadata blob is
+  likewise recorded as a failed attempt rather than silently sending without
+  metadata.
+- **Successful test entries keep `error_message = ""`.** The retired logger
+  stored an empty string rather than NULL for successful provider tests; the
+  repository insert preserves that representation so history consumers see the
+  same field value.
+- **`SetupRouter` accepts a nil queue for persistence-only tests.** Production
+  always passes a started pipeline; nil means "no asynchronous delivery in this
+  test", matching how the existing tests passed a nil logger.
+- **The HTTP response shape is unchanged.** `201` still carries
+  `id`/`status: "queued"`/`timestamp`/`message`; the semantic change lives
+  behind the endpoint.
+
+## Ticket #41 — Retry schedule, startup recovery, graceful drain
+
+- **Providers now make one attempt per `Send`; retry is durable state.** The
+  in-process 1s/2s loops in Telegram and email are removed, so one worker call
+  is one row attempt and the stored `next_attempt_at` is the only retry
+  schedule. Classification stays with the providers: permanent failures
+  (auth, SMTP 5xx, Telegram 4xx, invalid recipients, failed providers) wrap
+  `providers.ErrNonRetryable`; `providers.IsRetryable` defaults unmarked errors
+  to retryable. The `Provider` interface is unchanged.
+- **Provider-owned timeouts are retryable; caller cancellation is not.** A send
+  that hits the configured `timeout_seconds` is a transient failure and gets a
+  durable retry. When the pipeline context is cancelled (shutdown), the worker
+  leaves the row pending/retrying instead of recording our own stop as a
+  provider failure.
+- **`attempts` counts sends made.** `MarkNotificationRetrying` increments it in
+  the compare-and-set update; expiry does not increment it. With the default
+  budget of 3, the schedule uses the 1s and 10s delays; the 1m entry is kept so
+  a raised `QUEUE_MAX_ATTEMPTS` keeps the documented full schedule.
+- **Jitter is random, time is injected.** Delays use `math/rand/v2` and apply
+  +/-20% around the nominal value. Tests inject a manually advanced `Clock` and
+  assert the persisted `next_attempt_at` falls inside the jitter bounds; no test
+  sleeps for a retry delay.
+- **Startup recovery is an explicit `Pipeline.Recover` call.** `main` starts the
+  workers, calls `Recover`, then serves traffic. The scheduler tick runs the same
+  scan (expire stale rows, enqueue due rows), so recovery and periodic scanning
+  cannot drift. Keeping recovery out of `Start` makes boot order explicit and
+  keeps tests that do not exercise recovery unaffected.
+- **The due scan treats a NULL `next_attempt_at` as due.** Rows created before
+  the column existed would otherwise be stranded in `pending`/`retrying`
+  forever. Normal inserts always set the column, so this only affects legacy
+  rows on the deployed PVC.
+- **Expired rows fail without counting an attempt.** `expired before delivery`
+  is recorded when `created_at` is older than the maximum age, with
+  `next_attempt_at` cleared. The terminal `failed` status is what stops replay;
+  no send is attempted.
+- **The queue tracks buffered and in-flight ids.** A handler enqueue, a startup
+  scan, and a scheduler tick can all see the same pending row; tracking rejects
+  the duplicate until the worker finishes, which is what prevents two
+  concurrent sends for one notification. The compare-and-set transition remains
+  the guard against duplicate state changes.
+- **Shutdown drains for up to 10s, then cancels.** `Shutdown(ctx)` stops intake
+  and the scheduler, closes the queue, and waits for workers to consume buffered
+  ids. If the deadline expires, the worker context is cancelled, no new attempt
+  is started, and unfinished rows stay `pending`/`retrying` for the next boot.
+  `Stop()` applies the documented 10s budget; repeated calls are safe.
+- **Provider resolution and metadata failures stay terminal.** This preserves
+  the ticket #40 decision: a row that cannot be loaded, decoded, or mapped to a
+  provider is failed rather than retried.
+- **Retry bounds are environment overrides with safe fallbacks.**
+  `QUEUE_MAX_ATTEMPTS` is an integer >= 1 (default 3); `QUEUE_MAX_AGE` uses Go
+  duration syntax (default `1h`). Invalid or non-positive values log a WARN and
+  fall back to the default, matching the existing env parsing style.
+- **Lowering `QUEUE_MAX_ATTEMPTS` between restarts fails an over-budget retrying
+  row without another send.** That terminal transition still increments
+  `attempts` once because the repository's failure transition is shared; the
+  count is a config-change artifact, not a delivered attempt.
+- **The HTTP contract is untouched.** No response fields, endpoints, metrics,
+  or rate limiting were added; retry and expiry state remains visible only
+  through the existing `status`/`attempts`/`error_message`/`next_attempt_at`
+  history fields.
