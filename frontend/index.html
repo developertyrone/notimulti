@@ -1,10 +1,38 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>frontend</title>
+    <meta name="color-scheme" content="dark light" />
+    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+    <title>notimulti</title>
+    <script>
+      // Apply the persisted theme before the app renders, so the first paint
+      // already has the right colours. Keep the storage key in sync with
+      // src/services/theme.ts.
+      ;(function () {
+        var theme = 'dark'
+        try {
+          if (window.localStorage.getItem('notimulti_theme') === 'light') {
+            theme = 'light'
+          }
+        } catch (_) {
+          // Storage unavailable: stay dark-first.
+        }
+        var root = document.documentElement
+        root.classList.toggle('dark', theme === 'dark')
+        root.style.colorScheme = theme
+      })()
+    </script>
+    <style>
+      /* Paint the page background before the stylesheet/JS loads. */
+      html {
+        background-color: #020617;
+      }
+      html:not(.dark) {
+        background-color: #f1f5f9;
+      }
+    </style>
   </head>
   <body>
     <div id="app"></div>

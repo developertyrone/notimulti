@@ -1,17 +1,17 @@
 <template>
   <div class="notification-history">
     <!-- Filters -->
-    <div class="bg-white shadow rounded-lg p-4 mb-4">
-      <h2 class="text-lg font-medium text-gray-900 mb-4">Filter Notifications</h2>
+    <div class="bg-white shadow rounded-lg p-4 mb-4 dark:bg-slate-900 dark:shadow-none dark:ring-1 dark:ring-slate-800">
+      <h2 class="text-lg font-medium text-gray-900 mb-4 dark:text-slate-100">Filter Notifications</h2>
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <!-- Provider Filter -->
         <div>
-          <label for="provider-filter" class="block text-sm font-medium text-gray-700">Provider</label>
+          <label for="provider-filter" class="block text-sm font-medium text-gray-700 dark:text-slate-300">Provider</label>
           <select
             id="provider-filter"
             v-model="filters.provider_id"
             @change="applyFilters"
-            class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
+            class="mt-1 block w-full rounded-md border border-gray-300 bg-white text-gray-900 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:text-sm"
           >
             <option value="">All Providers</option>
             <option v-for="provider in providers" :key="provider.id" :value="provider.id">
@@ -22,12 +22,12 @@
 
         <!-- Status Filter -->
         <div>
-          <label for="status-filter" class="block text-sm font-medium text-gray-700">Status</label>
+          <label for="status-filter" class="block text-sm font-medium text-gray-700 dark:text-slate-300">Status</label>
           <select
             id="status-filter"
             v-model="filters.status"
             @change="applyFilters"
-            class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
+            class="mt-1 block w-full rounded-md border border-gray-300 bg-white text-gray-900 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:text-sm"
           >
             <option value="">All Statuses</option>
             <option value="pending">Pending</option>
@@ -39,25 +39,25 @@
 
         <!-- Date From -->
         <div>
-          <label for="date-from" class="block text-sm font-medium text-gray-700">From Date</label>
+          <label for="date-from" class="block text-sm font-medium text-gray-700 dark:text-slate-300">From Date</label>
           <input
             id="date-from"
             type="datetime-local"
             v-model="filters.date_from"
             @change="applyFilters"
-            class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
+            class="mt-1 block w-full rounded-md border border-gray-300 bg-white text-gray-900 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:text-sm"
           />
         </div>
 
         <!-- Date To -->
         <div>
-          <label for="date-to" class="block text-sm font-medium text-gray-700">To Date</label>
+          <label for="date-to" class="block text-sm font-medium text-gray-700 dark:text-slate-300">To Date</label>
           <input
             id="date-to"
             type="datetime-local"
             v-model="filters.date_to"
             @change="applyFilters"
-            class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
+            class="mt-1 block w-full rounded-md border border-gray-300 bg-white text-gray-900 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 sm:text-sm"
           />
         </div>
       </div>
@@ -69,23 +69,23 @@
             type="checkbox"
             v-model="filters.include_tests"
             @change="applyFilters"
-            class="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+            class="rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 dark:border-slate-600 dark:bg-slate-900 dark:ring-offset-slate-900"
           />
-          <span class="ml-2 text-sm text-gray-700">Include test notifications</span>
+          <span class="ml-2 text-sm text-gray-700 dark:text-slate-300">Include test notifications</span>
         </label>
       </div>
     </div>
 
     <!-- Loading State -->
-    <div v-if="loading" class="bg-white shadow rounded-lg p-8">
+    <div v-if="loading" class="bg-white shadow rounded-lg p-8 dark:bg-slate-900 dark:shadow-none dark:ring-1 dark:ring-slate-800">
       <div class="flex items-center justify-center">
         <div class="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-500"></div>
-        <span class="ml-3 text-gray-600">Loading notifications...</span>
+        <span class="ml-3 text-gray-600 dark:text-slate-400">Loading notifications...</span>
       </div>
     </div>
 
     <!-- Error State -->
-    <div v-else-if="error" class="bg-red-50 border border-red-200 rounded-lg p-4 mb-4">
+    <div v-else-if="error" class="bg-red-50 border border-red-200 rounded-lg p-4 mb-4 dark:border-red-500/30 dark:bg-red-500/10">
       <div class="flex">
         <div class="flex-shrink-0">
           <svg class="h-5 w-5 text-red-400" viewBox="0 0 20 20" fill="currentColor">
@@ -93,60 +93,60 @@
           </svg>
         </div>
         <div class="ml-3">
-          <h3 class="text-sm font-medium text-red-800">Error loading notifications</h3>
-          <p class="mt-1 text-sm text-red-700">{{ error }}</p>
+          <h3 class="text-sm font-medium text-red-800 dark:text-red-200">Error loading notifications</h3>
+          <p class="mt-1 text-sm text-red-700 dark:text-red-300">{{ error }}</p>
         </div>
       </div>
     </div>
 
     <!-- Empty State -->
-    <div v-else-if="notifications.length === 0" class="bg-white shadow rounded-lg p-8">
+    <div v-else-if="notifications.length === 0" class="bg-white shadow rounded-lg p-8 dark:bg-slate-900 dark:shadow-none dark:ring-1 dark:ring-slate-800">
       <div class="text-center">
-        <svg class="mx-auto h-12 w-12 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <svg class="mx-auto h-12 w-12 text-gray-400 dark:text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
         </svg>
-        <h3 class="mt-2 text-sm font-medium text-gray-900">No notifications found</h3>
-        <p class="mt-1 text-sm text-gray-500">Try adjusting your filters or send some notifications first.</p>
+        <h3 class="mt-2 text-sm font-medium text-gray-900 dark:text-slate-100">No notifications found</h3>
+        <p class="mt-1 text-sm text-gray-500 dark:text-slate-400">Try adjusting your filters or send some notifications first.</p>
       </div>
     </div>
 
     <!-- Notifications Table -->
-    <div v-else class="bg-white shadow rounded-lg overflow-hidden">
-      <table class="min-w-full divide-y divide-gray-200">
-        <thead class="bg-gray-50">
+    <div v-else class="bg-white shadow rounded-lg overflow-hidden dark:bg-slate-900 dark:shadow-none dark:ring-1 dark:ring-slate-800">
+      <table class="min-w-full divide-y divide-gray-200 dark:divide-slate-800">
+        <thead class="bg-gray-50 dark:bg-slate-950/50">
           <tr>
-            <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Provider</th>
-            <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Recipient</th>
-            <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Message</th>
-            <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
-            <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Created</th>
-            <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
+            <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-slate-400">Provider</th>
+            <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-slate-400">Recipient</th>
+            <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-slate-400">Message</th>
+            <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-slate-400">Status</th>
+            <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-slate-400">Created</th>
+            <th scope="col" class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-slate-400">Actions</th>
           </tr>
         </thead>
-        <tbody class="bg-white divide-y divide-gray-200">
-          <tr v-for="notification in notifications" :key="notification.id" class="hover:bg-gray-50">
-            <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">
+        <tbody class="bg-white divide-y divide-gray-200 dark:bg-slate-900 dark:divide-slate-800">
+          <tr v-for="notification in notifications" :key="notification.id" class="hover:bg-gray-50 dark:hover:bg-slate-800/50">
+            <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900 dark:text-slate-100">
               {{ notification.provider_id }}
-              <span v-if="notification.is_test" class="ml-2 inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800">
+              <span v-if="notification.is_test" class="ml-2 inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-500/15 dark:text-blue-300">
                 TEST
               </span>
             </td>
-            <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+            <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-slate-400">
               {{ truncate(notification.recipient, 30) }}
             </td>
-            <td class="px-6 py-4 text-sm text-gray-500">
+            <td class="px-6 py-4 text-sm text-gray-500 dark:text-slate-400">
               {{ truncate(notification.message, 50) }}
             </td>
             <td class="px-6 py-4 whitespace-nowrap">
               <StatusBadge :status="notification.status" />
             </td>
-            <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+            <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-slate-400">
               {{ formatDate(notification.created_at) }}
             </td>
             <td class="px-6 py-4 whitespace-nowrap text-sm font-medium">
               <button
                 @click="showDetail(notification.id)"
-                class="text-indigo-600 hover:text-indigo-900"
+                class="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400 dark:hover:text-indigo-300"
               >
                 Details
               </button>

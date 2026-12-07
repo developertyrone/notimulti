@@ -1,6 +1,15 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { fetchProviders, fetchProviderDetail } from '../../src/services/api'
+import {
+  ApiError,
+  WRITE_FORBIDDEN_MESSAGE,
+  apiErrorForResponse,
+  checkServerReachable,
+  fetchProviders,
+  fetchProviderDetail,
+  testProvider
+} from '../../src/services/api'
 import { isAuthRequired, provideApiKey } from '../../src/services/auth'
+import { isOffline, markOffline, markOnline } from '../../src/services/connection'
 
 // Mock fetch globally
 global.fetch = vi.fn()
@@ -9,6 +18,7 @@ describe('API Service', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     window.localStorage.clear()
+    markOnline()
   })
 
   const baseUrl = window.location.origin
@@ -58,6 +68,84 @@ describe('API Service', () => {
         'Content-Type': 'application/json',
         'X-API-Key': 'nm_valid_key'
       })
+    })
+  })
+
+  describe('connection state', () => {
+    it('marks the server offline when a request cannot be sent, then online once it answers', async () => {
+      ;(global.fetch as any).mockRejectedValueOnce(new Error('Network down'))
+
+      await expect(fetchProviders()).rejects.toThrow('Network down')
+      expect(isOffline.value).toBe(true)
+
+      ;(global.fetch as any).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ providers: [], count: 0 })
+      })
+
+      await fetchProviders()
+      expect(isOffline.value).toBe(false)
+    })
+
+    it('probes the unauthenticated health endpoint', async () => {
+      ;(global.fetch as any).mockResolvedValueOnce({ ok: true })
+
+      await expect(checkServerReachable()).resolves.toBe(true)
+
+      expect(global.fetch).toHaveBeenCalledWith(`${baseUrl}/api/v1/health`, { method: 'GET' })
+      expect(isOffline.value).toBe(false)
+    })
+
+    it('keeps the banner state when the health probe fails', async () => {
+      ;(global.fetch as any).mockRejectedValueOnce(new Error('connect ECONNREFUSED'))
+
+      await expect(checkServerReachable()).resolves.toBe(false)
+
+      expect(isOffline.value).toBe(true)
+    })
+  })
+
+  describe('403 handling', () => {
+    it('maps a 403 on a write to the admin-key message', () => {
+      const error = apiErrorForResponse('POST', 403)
+
+      expect(error).toBeInstanceOf(ApiError)
+      expect(error.status).toBe(403)
+      expect(error.message).toBe(WRITE_FORBIDDEN_MESSAGE)
+      expect(isAuthRequired.value).toBe(false)
+    })
+
+    it('keeps the generic message for a 403 on a read', () => {
+      expect(apiErrorForResponse('GET', 403).message).toBe('HTTP error! status: 403')
+    })
+
+    it('surfaces the admin-key message from a write request', async () => {
+      ;(global.fetch as any).mockResolvedValueOnce({ ok: false, status: 403 })
+
+      await expect(testProvider('ops-telegram')).rejects.toThrow(WRITE_FORBIDDEN_MESSAGE)
+      expect(isAuthRequired.value).toBe(false)
+    })
+  })
+
+  describe('offline guard', () => {
+    it('refuses to start a write while the server is unreachable', async () => {
+      markOffline()
+
+      await expect(testProvider('ops-telegram')).rejects.toThrow(
+        'Write actions are disabled'
+      )
+      expect(global.fetch).not.toHaveBeenCalled()
+    })
+
+    it('still allows reads so polling can detect recovery', async () => {
+      markOffline()
+      ;(global.fetch as any).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ providers: [], count: 0 })
+      })
+
+      await expect(fetchProviders()).resolves.toEqual([])
+      expect(isOffline.value).toBe(false)
     })
   })
 

@@ -2,8 +2,13 @@
   <div class="history-view container mx-auto px-4 py-6">
     <!-- Page Header -->
     <div class="mb-6">
-      <h1 class="text-3xl font-bold text-gray-900">Notification History</h1>
-      <p class="mt-2 text-sm text-gray-600">
+      <p class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-600 dark:text-indigo-400">
+        Deliveries
+      </p>
+      <h1 class="mt-1 text-3xl font-bold tracking-tight text-gray-900 dark:text-slate-100">
+        Notification History
+      </h1>
+      <p class="mt-2 text-sm text-gray-600 dark:text-slate-400">
         View all sent notifications, delivery status, and error details
       </p>
     </div>
@@ -57,9 +62,3 @@ export default {
   }
 }
 </script>
-
-<style scoped>
-.history-view {
-  min-height: 100vh;
-}
-</style>
