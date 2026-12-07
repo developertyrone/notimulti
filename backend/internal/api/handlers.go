@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"time"
 
+	"github.com/developertyrone/notimulti/internal/config"
 	"github.com/developertyrone/notimulti/internal/logging"
 	"github.com/developertyrone/notimulti/internal/providers"
 	"github.com/developertyrone/notimulti/internal/storage"
@@ -135,42 +137,92 @@ func HandleHealthCheck(version string) gin.HandlerFunc {
 	}
 }
 
-// HandleGetProviders handles GET /api/v1/providers
-func HandleGetProviders(registry *providers.Registry) gin.HandlerFunc {
+// HandleGetProviders handles GET /api/v1/providers. When a config reader is
+// supplied, the list is built from the files (the source of truth) and the
+// registry cache, so disabled providers remain visible and can be re-enabled.
+func HandleGetProviders(registry *providers.Registry, readers ...ProviderConfigReader) gin.HandlerFunc {
+	var reader ProviderConfigReader
+	if len(readers) > 0 {
+		reader = readers[0]
+	}
+
 	return func(c *gin.Context) {
 		// Read from the registry cache only: live probes are the background
 		// refresh loop's job, not the dashboard polling path.
-		providersList := registry.ListCached()
-		response := make([]gin.H, len(providersList))
+		cachedList := registry.ListCached()
+		if reader == nil {
+			response := make([]gin.H, len(cachedList))
+			for i, cached := range cachedList {
+				summary := gin.H{"id": cached.ID, "type": cached.Type}
+				addCachedProviderFields(summary, cached)
+				response[i] = summary
+			}
 
-		for i, cached := range providersList {
-			status := cached.Status
+			c.JSON(http.StatusOK, gin.H{
+				"providers": response,
+				"count":     len(response),
+			})
+			return
+		}
+
+		configs, err := reader.List()
+		if err != nil {
+			logging.LogWithContext(c.Request.Context()).Error("Failed to list provider configs", "error", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to list providers"})
+			return
+		}
+
+		sort.Slice(configs, func(i, j int) bool { return configs[i].ID < configs[j].ID })
+
+		cachedByID := make(map[string]providers.CachedProviderStatus, len(cachedList))
+		for _, cached := range cachedList {
+			cachedByID[cached.ID] = cached
+		}
+
+		response := make([]gin.H, 0, len(configs)+len(cachedList))
+		seen := make(map[string]bool, len(configs))
+		for _, cfg := range configs {
+			seen[cfg.ID] = true
 			summary := gin.H{
-				"id":           cached.ID,
-				"type":         cached.Type,
-				"status":       status.Status,
-				"last_updated": status.LastUpdated,
+				"id":      cfg.ID,
+				"type":    cfg.Type,
+				"enabled": cfg.Enabled,
 			}
 
-			// Include error message if present
-			if status.ErrorMessage != "" {
-				summary["error_message"] = status.ErrorMessage
+			if cached, ok := cachedByID[cfg.ID]; ok {
+				addCachedProviderFields(summary, cached)
+			} else {
+				summary["status"] = unregisteredProviderStatus(cfg.Enabled)
+				summary["last_updated"] = ""
+				if checksum, ok := registry.InactiveConfigChecksum(cfg.ID); ok {
+					summary["config_checksum"] = checksum
+				}
 			}
 
-			// T056: Include last test metadata
-			if status.LastTestAt != nil {
-				summary["last_test_at"] = status.LastTestAt.Format(time.RFC3339)
-			}
-			if status.LastTestStatus != "" {
-				summary["last_test_status"] = status.LastTestStatus
+			if message := registry.ConfigReloadError(cfg.ID); message != "" {
+				summary["reload_error"] = message
 			}
 
-			// Expose staleness without triggering a probe.
-			if !cached.CheckedAt.IsZero() {
-				summary["status_checked_at"] = cached.CheckedAt.Format(time.RFC3339)
-			}
+			response = append(response, summary)
+		}
 
-			response[i] = summary
+		// A registered provider whose file is currently unreadable must stay
+		// visible: its last good configuration is still serving traffic.
+		extras := make([]string, 0, len(cachedByID))
+		for id := range cachedByID {
+			if !seen[id] {
+				extras = append(extras, id)
+			}
+		}
+		sort.Strings(extras)
+		for _, id := range extras {
+			cached := cachedByID[id]
+			summary := gin.H{"id": cached.ID, "type": cached.Type}
+			addCachedProviderFields(summary, cached)
+			if message := registry.ConfigReloadError(id); message != "" {
+				summary["reload_error"] = message
+			}
+			response = append(response, summary)
 		}
 
 		c.JSON(http.StatusOK, gin.H{
@@ -180,37 +232,100 @@ func HandleGetProviders(registry *providers.Registry) gin.HandlerFunc {
 	}
 }
 
-// HandleGetProvider handles GET /api/v1/providers/:id
-func HandleGetProvider(registry *providers.Registry) gin.HandlerFunc {
+// addCachedProviderFields copies the cached status fields into a response.
+func addCachedProviderFields(summary gin.H, cached providers.CachedProviderStatus) {
+	status := cached.Status
+	if status == nil {
+		return
+	}
+
+	summary["status"] = status.Status
+	summary["last_updated"] = status.LastUpdated
+
+	if status.ErrorMessage != "" {
+		summary["error_message"] = status.ErrorMessage
+	}
+	if status.LastTestAt != nil {
+		summary["last_test_at"] = status.LastTestAt.Format(time.RFC3339)
+	}
+	if status.LastTestStatus != "" {
+		summary["last_test_status"] = status.LastTestStatus
+	}
+	if !cached.CheckedAt.IsZero() {
+		summary["status_checked_at"] = cached.CheckedAt.Format(time.RFC3339)
+	}
+}
+
+// unregisteredProviderStatus describes a config file the watcher has not
+// registered: disabled files are intentionally not loaded, while enabled files
+// are waiting for the watcher or failed to load.
+func unregisteredProviderStatus(enabled bool) string {
+	if enabled {
+		return providers.StatusInitializing
+	}
+	return providers.StatusDisabled
+}
+
+// HandleGetProvider handles GET /api/v1/providers/:id. With a config reader it
+// also returns the mutable fields the edit drawer needs (enabled and masked
+// config) and the last reload error, without ever returning a raw secret.
+func HandleGetProvider(registry *providers.Registry, readers ...ProviderConfigReader) gin.HandlerFunc {
+	var reader ProviderConfigReader
+	if len(readers) > 0 {
+		reader = readers[0]
+	}
+
 	return func(c *gin.Context) {
 		id := c.Param("id")
-		cached, err := registry.CachedStatus(id)
+		cached, cacheErr := registry.CachedStatus(id)
 
-		if err != nil {
+		var diskConfig *config.ProviderConfig
+		if reader != nil {
+			// A broken file is reported through the watcher's reload error;
+			// the registry still has the last good provider.
+			diskConfig, _ = reader.Get(id)
+		}
+
+		if cacheErr != nil && diskConfig == nil {
+			if message := registry.ConfigReloadError(id); message != "" {
+				c.JSON(http.StatusOK, gin.H{
+					"id":           id,
+					"status":       providers.StatusError,
+					"reload_error": message,
+				})
+				return
+			}
+
 			c.JSON(http.StatusNotFound, gin.H{
 				"error": fmt.Sprintf("provider not found: %s", id),
 			})
 			return
 		}
 
-		status := cached.Status
-
-		response := gin.H{
-			"id":              cached.ID,
-			"type":            cached.Type,
-			"status":          status.Status,
-			"last_updated":    status.LastUpdated,
-			"config_checksum": status.ConfigChecksum,
+		response := gin.H{"id": id}
+		if cacheErr == nil {
+			response["id"] = cached.ID
+			response["type"] = cached.Type
+			addCachedProviderFields(response, cached)
+			if cached.Status != nil {
+				response["config_checksum"] = cached.Status.ConfigChecksum
+			}
+		} else {
+			response["type"] = diskConfig.Type
+			response["status"] = unregisteredProviderStatus(diskConfig.Enabled)
+			response["last_updated"] = ""
+			if checksum, ok := registry.InactiveConfigChecksum(id); ok {
+				response["config_checksum"] = checksum
+			}
 		}
 
-		// Include error message if present
-		if status.ErrorMessage != "" {
-			response["error_message"] = status.ErrorMessage
+		if diskConfig != nil {
+			response["enabled"] = diskConfig.Enabled
+			response["config"] = MaskConfig(diskConfig.Type, diskConfig.Config)
 		}
 
-		// Expose staleness without triggering a probe.
-		if !cached.CheckedAt.IsZero() {
-			response["status_checked_at"] = cached.CheckedAt.Format(time.RFC3339)
+		if message := registry.ConfigReloadError(id); message != "" {
+			response["reload_error"] = message
 		}
 
 		c.JSON(http.StatusOK, response)

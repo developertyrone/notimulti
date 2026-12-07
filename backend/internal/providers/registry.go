@@ -65,15 +65,76 @@ type Registry struct {
 	statusTTL  time.Duration
 	generation uint64
 	logger     *slog.Logger
+
+	// reloadErrors records why the last change to a config file could not be
+	// loaded. The detail endpoint surfaces the server's text so the UI can
+	// report a failed reload instead of claiming success.
+	reloadErrors map[string]string
+
+	// inactiveChecksums records the applied checksum of a disabled provider,
+	// which has no registry entry to carry it. It lets the write timeline wait
+	// for the watcher to process a disable, exactly like an enable.
+	inactiveChecksums map[string]string
 }
 
 // NewRegistry creates a new provider registry
 func NewRegistry() *Registry {
 	return &Registry{
-		providers: make(map[string]Provider),
-		cache:     make(map[string]cacheEntry),
-		statusTTL: DefaultStatusTTL,
+		providers:         make(map[string]Provider),
+		cache:             make(map[string]cacheEntry),
+		statusTTL:         DefaultStatusTTL,
+		reloadErrors:      make(map[string]string),
+		inactiveChecksums: make(map[string]string),
 	}
+}
+
+// RecordConfigReloadError stores the loader error for a config change that
+// could not be applied. It is keyed by the config file id, which is the same
+// id the detail endpoint serves.
+func (r *Registry) RecordConfigReloadError(id, message string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reloadErrors[id] = message
+}
+
+// ClearConfigReloadError forgets a previous reload error after a successful
+// load.
+func (r *Registry) ClearConfigReloadError(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.reloadErrors, id)
+}
+
+// ConfigReloadError returns the last reload error for id, if any.
+func (r *Registry) ConfigReloadError(id string) string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.reloadErrors[id]
+}
+
+// SetInactiveConfigChecksum records the checksum the watcher applied for a
+// disabled provider. Disabled providers are not registered, so this is the
+// only observable proof that their latest file was processed.
+func (r *Registry) SetInactiveConfigChecksum(id, checksum string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.inactiveChecksums[id] = checksum
+}
+
+// ClearInactiveConfigChecksum removes the record for a provider that is now
+// active or gone.
+func (r *Registry) ClearInactiveConfigChecksum(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.inactiveChecksums, id)
+}
+
+// InactiveConfigChecksum returns the applied checksum for a disabled provider.
+func (r *Registry) InactiveConfigChecksum(id string) (string, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	checksum, ok := r.inactiveChecksums[id]
+	return checksum, ok
 }
 
 // SetStatusTTL changes how long a cached status is considered fresh.
@@ -129,6 +190,8 @@ func (r *Registry) Register(provider Provider) error {
 		status:     initialProviderStatus(),
 		generation: r.generation,
 	}
+	delete(r.reloadErrors, id)
+	delete(r.inactiveChecksums, id)
 	return nil
 }
 
@@ -175,6 +238,8 @@ func (r *Registry) Remove(id string) error {
 
 	delete(r.providers, id)
 	delete(r.cache, id)
+	delete(r.reloadErrors, id)
+	delete(r.inactiveChecksums, id)
 	r.log(slog.LevelInfo, "Provider removed", "id", id, "type", provider.GetType())
 	return nil
 }
@@ -211,6 +276,8 @@ func (r *Registry) Replace(id string, newProvider Provider) error {
 		status:     initialProviderStatus(),
 		generation: r.generation,
 	}
+	delete(r.reloadErrors, id)
+	delete(r.inactiveChecksums, id)
 
 	r.log(slog.LevelInfo, "Provider replaced",
 		"id", id,
@@ -252,6 +319,8 @@ func (r *Registry) Clear() error {
 
 	r.providers = make(map[string]Provider)
 	r.cache = make(map[string]cacheEntry)
+	r.reloadErrors = make(map[string]string)
+	r.inactiveChecksums = make(map[string]string)
 
 	if len(errors) > 0 {
 		return fmt.Errorf("errors occurred while clearing registry: %v", errors)

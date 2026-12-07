@@ -3,7 +3,7 @@
     class="fixed inset-0 z-50 overflow-y-auto"
     role="dialog"
     aria-modal="true"
-    aria-labelledby="provider-create-title"
+    aria-labelledby="provider-form-title"
   >
     <div class="fixed inset-0 bg-slate-900/60" aria-hidden="true" @click="requestClose"></div>
 
@@ -12,11 +12,17 @@
     >
       <div class="flex items-start justify-between gap-4 border-b border-slate-200 px-6 py-5 dark:border-slate-800">
         <div>
-          <h2 id="provider-create-title" class="text-lg font-semibold text-slate-900 dark:text-slate-100">
-            New provider
+          <h2 id="provider-form-title" class="text-lg font-semibold text-slate-900 dark:text-slate-100">
+            {{ isEdit ? 'Edit provider' : 'New provider' }}
           </h2>
           <p class="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            The server validates the input, writes the config file, and the watcher applies it without a restart.
+            <template v-if="isEdit">
+              Saving writes the config file; the change is applied only when the watcher reloads it.
+              Leave a secret blank to keep the stored value.
+            </template>
+            <template v-else>
+              The server validates the input, writes the config file, and the watcher applies it without a restart.
+            </template>
           </p>
         </div>
         <button
@@ -55,12 +61,14 @@
                 autocapitalize="off"
                 spellcheck="false"
                 placeholder="ops-telegram"
-                class="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:ring-indigo-500/40"
+                :disabled="isEdit"
+                :readonly="isEdit"
+                class="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:ring-indigo-500/40 dark:disabled:bg-slate-800 dark:disabled:text-slate-400"
                 :aria-invalid="Boolean(fieldErrors.id)"
                 aria-describedby="provider-id-hint"
               />
               <p id="provider-id-hint" class="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Lowercase letters, numbers and hyphens. Cannot be changed after creation.
+                {{ isEdit ? 'The id is immutable after creation.' : 'Lowercase letters, numbers and hyphens. Cannot be changed after creation.' }}
               </p>
               <p v-if="fieldErrors.id" role="alert" class="mt-1 text-sm text-red-600 dark:text-red-400">
                 {{ fieldErrors.id }}
@@ -74,14 +82,15 @@
               <select
                 id="provider-type"
                 v-model="providerType"
-                class="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:ring-indigo-500/40"
+                :disabled="isEdit"
+                class="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:ring-indigo-500/40 dark:disabled:bg-slate-800 dark:disabled:text-slate-400"
                 :aria-invalid="Boolean(fieldErrors.type)"
               >
                 <option value="telegram">Telegram</option>
                 <option value="email">Email</option>
               </select>
               <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Cannot be changed after creation.
+                {{ isEdit ? 'The type is immutable after creation.' : 'Cannot be changed after creation.' }}
               </p>
               <p v-if="fieldErrors.type" role="alert" class="mt-1 text-sm text-red-600 dark:text-red-400">
                 {{ fieldErrors.type }}
@@ -106,7 +115,7 @@
                 :aria-invalid="Boolean(fieldErrors.bot_token)"
               />
               <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Stored write-only; it is never returned by the API.
+                {{ isEdit ? 'Leave blank to keep the stored token.' : 'Stored write-only; it is never returned by the API.' }}
               </p>
               <p v-if="fieldErrors.bot_token" role="alert" class="mt-1 text-sm text-red-600 dark:text-red-400">
                 {{ fieldErrors.bot_token }}
@@ -234,7 +243,7 @@
                   :aria-invalid="Boolean(fieldErrors.password)"
                 />
                 <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  Stored write-only; it is never returned by the API.
+                  {{ isEdit ? 'Leave blank to keep the stored password.' : 'Stored write-only; it is never returned by the API.' }}
                 </p>
                 <p v-if="fieldErrors.password" role="alert" class="mt-1 text-sm text-red-600 dark:text-red-400">
                   {{ fieldErrors.password }}
@@ -287,6 +296,36 @@
           </fieldset>
         </div>
 
+        <div
+          v-if="confirmingDiscard"
+          role="alertdialog"
+          aria-labelledby="discard-heading"
+          class="border-t border-amber-200 bg-amber-50 px-6 py-4 dark:border-amber-500/30 dark:bg-amber-500/10"
+        >
+          <p id="discard-heading" class="text-sm font-semibold text-amber-900 dark:text-amber-200">
+            Discard unsaved changes?
+          </p>
+          <p class="mt-1 text-sm text-amber-800 dark:text-amber-300">
+            Your edits have not been saved. Closing now loses them.
+          </p>
+          <div class="mt-3 flex flex-wrap gap-3">
+            <button
+              type="button"
+              class="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-sm font-medium text-amber-900 transition-colors hover:bg-amber-100 focus:outline-none focus:ring-2 focus:ring-amber-500 dark:border-amber-500/40 dark:bg-transparent dark:text-amber-200 dark:hover:bg-amber-500/10"
+              @click="keepEditing"
+            >
+              Keep editing
+            </button>
+            <button
+              type="button"
+              class="rounded-lg bg-amber-600 px-3 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-amber-700 focus:outline-none focus:ring-2 focus:ring-amber-500"
+              @click="discardChanges"
+            >
+              Discard changes
+            </button>
+          </div>
+        </div>
+
         <div class="flex items-center justify-end gap-3 border-t border-slate-200 px-6 py-4 dark:border-slate-800">
           <button
             type="button"
@@ -298,10 +337,11 @@
           </button>
           <button
             type="submit"
-            :disabled="submitting"
+            :disabled="submitting || isOffline"
+            :title="isOffline ? 'Server unreachable — writes are disabled' : undefined"
             class="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-indigo-500 dark:hover:bg-indigo-400 dark:focus:ring-offset-slate-900"
           >
-            {{ submitting ? 'Saving…' : 'Create provider' }}
+            {{ submitting ? 'Saving…' : isEdit ? 'Save changes' : 'Create provider' }}
           </button>
         </div>
       </form>
@@ -310,18 +350,38 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   ApiError,
   OfflineWriteError,
   createProvider,
+  updateProvider,
   type CreatedProvider,
+  type UpdatedProvider,
 } from '../services/api'
+import { isOffline } from '../services/connection'
+
+interface EditableProvider {
+  id: string
+  type: string
+  enabled?: boolean
+  config?: Record<string, unknown>
+}
+
+const props = defineProps<{
+  /** Present for edit mode; absent for create mode. */
+  provider?: EditableProvider | null
+}>()
 
 const emit = defineEmits<{
   (event: 'close'): void
+  (event: 'saving'): void
+  (event: 'save-failed'): void
   (event: 'created', provider: CreatedProvider): void
+  (event: 'updated', provider: UpdatedProvider): void
 }>()
+
+const isEdit = computed(() => Boolean(props.provider))
 
 const providerId = ref('')
 const providerType = ref<'telegram' | 'email'>('telegram')
@@ -329,6 +389,7 @@ const idInput = ref<HTMLInputElement | null>(null)
 const submitting = ref(false)
 const generalError = ref<string | null>(null)
 const fieldErrors = ref<Record<string, string>>({})
+const confirmingDiscard = ref(false)
 
 const telegram = reactive({
   botToken: '',
@@ -347,12 +408,67 @@ const email = reactive({
   timeoutSeconds: 10,
 })
 
+function stringValue(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+function numberValue(value: unknown, fallback: number): number {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
+}
+
+/**
+ * Edit mode prefills every non-secret value. Secret fields always start blank:
+ * an empty value means "keep the stored secret", and a stored secret is never
+ * rendered back into the DOM.
+ */
+function prefill(provider: EditableProvider): void {
+  providerId.value = provider.id
+  providerType.value = provider.type === 'email' ? 'email' : 'telegram'
+  const config = provider.config ?? {}
+
+  if (providerType.value === 'telegram') {
+    telegram.botToken = ''
+    telegram.defaultChatId = String(config.default_chat_id ?? '')
+    telegram.parseMode = stringValue(config.parse_mode) || 'HTML'
+    telegram.timeoutSeconds = numberValue(config.timeout_seconds, 5)
+  } else {
+    email.host = stringValue(config.host) || stringValue(config.smtp_host)
+    email.port = numberValue(config.port ?? config.smtp_port, 587)
+    email.username = stringValue(config.username)
+    email.password = ''
+    email.from = stringValue(config.from) || stringValue(config.from_address)
+    email.useTls = typeof config.use_tls === 'boolean' ? config.use_tls : true
+    email.timeoutSeconds = numberValue(config.timeout_seconds, 10)
+  }
+}
+
+if (props.provider) {
+  prefill(props.provider)
+}
+
 // Switching type invalidates errors from the previous field set; values for
 // the other type are kept locally but never sent.
 watch(providerType, () => {
   fieldErrors.value = {}
   generalError.value = null
 })
+
+function snapshot(): string {
+  return JSON.stringify({
+    id: providerId.value,
+    type: providerType.value,
+    telegram: { ...telegram },
+    email: { ...email }
+  })
+}
+
+// Captured after prefill, so opening an untouched edit form is not "dirty".
+const initialSnapshot = snapshot()
+
+function hasUnsavedChanges(): boolean {
+  return snapshot() !== initialSnapshot
+}
 
 function buildConfig(): Record<string, unknown> {
   if (providerType.value === 'telegram') {
@@ -375,27 +491,47 @@ function buildConfig(): Record<string, unknown> {
   }
 }
 
+function clearSecrets(): void {
+  // Never leave secret material in the DOM once the request has succeeded.
+  telegram.botToken = ''
+  email.password = ''
+}
+
 async function save(): Promise<void> {
   if (submitting.value) return
 
   submitting.value = true
   generalError.value = null
   fieldErrors.value = {}
+  confirmingDiscard.value = false
+  emit('saving')
 
   try {
+    const config = buildConfig()
+
+    if (props.provider) {
+      const updated = await updateProvider(props.provider.id, {
+        id: props.provider.id,
+        type: providerType.value,
+        enabled: props.provider.enabled ?? true,
+        config,
+      })
+      clearSecrets()
+      emit('updated', updated)
+      return
+    }
+
     const created = await createProvider({
       id: providerId.value.trim(),
       type: providerType.value,
       enabled: true,
-      config: buildConfig(),
+      config,
     })
-
-    // Never leave secret material in the DOM once the request has succeeded.
-    telegram.botToken = ''
-    email.password = ''
-
+    clearSecrets()
     emit('created', created)
   } catch (error) {
+    emit('save-failed')
+
     if (error instanceof ApiError && error.details.length > 0) {
       const mapped: Record<string, string> = {}
       for (const detail of error.details) {
@@ -407,7 +543,12 @@ async function save(): Promise<void> {
     } else if (error instanceof ApiError || error instanceof OfflineWriteError) {
       generalError.value = error.message
     } else {
-      generalError.value = error instanceof Error ? error.message : 'Could not create the provider.'
+      generalError.value =
+        error instanceof Error
+          ? error.message
+          : isEdit.value
+            ? 'Could not save the provider.'
+            : 'Could not create the provider.'
     }
   } finally {
     submitting.value = false
@@ -416,17 +557,36 @@ async function save(): Promise<void> {
 
 function requestClose(): void {
   if (submitting.value) return
+
+  if (hasUnsavedChanges() && !confirmingDiscard.value) {
+    confirmingDiscard.value = true
+    return
+  }
+
+  emit('close')
+}
+
+function keepEditing(): void {
+  confirmingDiscard.value = false
+}
+
+function discardChanges(): void {
   emit('close')
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape') {
-    requestClose()
+  if (event.key !== 'Escape') return
+  if (confirmingDiscard.value) {
+    keepEditing()
+    return
   }
+  requestClose()
 }
 
 onMounted(() => {
-  idInput.value?.focus()
+  if (!isEdit.value) {
+    idInput.value?.focus()
+  }
   window.addEventListener('keydown', onKeydown)
 })
 

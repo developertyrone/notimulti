@@ -28,6 +28,16 @@ func SetupRouter(registry *providers.Registry, repo *storage.Repository, queue N
 		opt(&options)
 	}
 
+	// The writer also reads configs from the same directory, so the read
+	// endpoints can expose editable fields and disabled providers without a
+	// second source of truth.
+	var providerReader ProviderConfigReader
+	if options.providerWriter != nil {
+		if reader, ok := options.providerWriter.(ProviderConfigReader); ok {
+			providerReader = reader
+		}
+	}
+
 	router := gin.New()
 
 	// Add recovery middleware to handle panics
@@ -58,11 +68,13 @@ func SetupRouter(registry *providers.Registry, repo *storage.Repository, queue N
 		v1.GET("/ready", HandleReadinessCheck(registry, repo))
 
 		// Provider endpoints
-		v1.GET("/providers", HandleGetProviders(registry))
-		v1.GET("/providers/:id", HandleGetProvider(registry))
+		v1.GET("/providers", HandleGetProviders(registry, providerReader))
+		v1.GET("/providers/:id", HandleGetProvider(registry, providerReader))
 		v1.POST("/providers/:id/test", HandleTestProvider(registry, repo))
 		if options.providerWriter != nil {
 			v1.POST("/providers", RequireAdmin(), HandleCreateProvider(options.providerWriter))
+			v1.PUT("/providers/:id", RequireAdmin(), HandleUpdateProvider(options.providerWriter))
+			v1.PATCH("/providers/:id", RequireAdmin(), HandleSetProviderEnabled(options.providerWriter))
 		}
 	}
 
@@ -195,7 +207,7 @@ func CORSMiddleware() gin.HandlerFunc {
 		h.Set("Vary", "Origin")
 		h.Set("Access-Control-Allow-Credentials", "true")
 		h.Set("Access-Control-Allow-Headers", "Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, X-API-Key, accept, origin, Cache-Control, X-Requested-With")
-		h.Set("Access-Control-Allow-Methods", "POST, OPTIONS, GET, PUT, DELETE")
+		h.Set("Access-Control-Allow-Methods", "POST, OPTIONS, GET, PUT, PATCH, DELETE")
 
 		if c.Request.Method == "OPTIONS" {
 			c.AbortWithStatus(204)

@@ -10,10 +10,19 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// ProviderConfigWriter persists a new provider configuration. It is
-// satisfied by *config.Writer; tests use the real writer against a temp dir.
+// ProviderConfigWriter persists provider configurations. It is satisfied by
+// *config.Writer; tests use the real writer against a temp dir.
 type ProviderConfigWriter interface {
 	Create(*config.ProviderConfig) (*config.ProviderConfig, error)
+	Update(*config.ProviderUpdate) (*config.ProviderConfig, error)
+	SetEnabled(string, bool) (*config.ProviderConfig, error)
+}
+
+// ProviderConfigReader reads provider configs from disk for the editable
+// fields of the detail endpoint.
+type ProviderConfigReader interface {
+	Get(string) (*config.ProviderConfig, error)
+	List() ([]*config.ProviderConfig, error)
 }
 
 // RouterOption customizes optional routes registered by SetupRouter.
@@ -77,6 +86,12 @@ func HandleCreateProvider(writer ProviderConfigWriter) gin.HandlerFunc {
 				c.JSON(http.StatusServiceUnavailable, gin.H{
 					"error": config.ErrReadOnly.Error(),
 				})
+			case errors.Is(err, config.ErrReloadFailed):
+				logging.LogWithContext(c.Request.Context()).Error("Created provider could not be reloaded",
+					"provider_id", providerConfig.ID,
+					"error", err,
+				)
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			default:
 				var validationErr *config.ValidationError
 				if errors.As(err, &validationErr) {
@@ -108,11 +123,183 @@ func HandleCreateProvider(writer ProviderConfigWriter) gin.HandlerFunc {
 			"config_checksum", created.Checksum,
 		)
 
-		c.JSON(http.StatusCreated, gin.H{
-			"id":              created.ID,
-			"type":            created.Type,
-			"enabled":         created.Enabled,
-			"config_checksum": created.Checksum,
+		c.JSON(http.StatusCreated, providerMutationResponse(created))
+	}
+}
+
+// UpdateProviderRequest is the body of PUT /api/v1/providers/:id. The id and
+// type are optional only so clients may omit them; when present they must
+// match the existing provider, because neither is mutable.
+type UpdateProviderRequest struct {
+	ID      *string                `json:"id"`
+	Type    *string                `json:"type"`
+	Enabled *bool                  `json:"enabled"`
+	Config  map[string]interface{} `json:"config"`
+}
+
+// SetProviderEnabledRequest is the body of PATCH /api/v1/providers/:id.
+type SetProviderEnabledRequest struct {
+	Enabled *bool `json:"enabled"`
+}
+
+// HandleUpdateProvider handles PUT /api/v1/providers/:id. The submitted config
+// replaces the stored one except for blank secrets, which keep their stored
+// value. Validation runs before the atomic write; the watcher is still what
+// makes the change live, which is why the response returns the checksum.
+func HandleUpdateProvider(writer ProviderConfigWriter) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id := c.Param("id")
+
+		var req UpdateProviderRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error":   "invalid request body",
+				"details": err.Error(),
+			})
+			return
+		}
+
+		var fieldErrors []ValidationError
+		if req.ID != nil && *req.ID != id {
+			fieldErrors = append(fieldErrors, ValidationError{
+				Field:   "id",
+				Message: "id cannot be changed after creation",
+			})
+		}
+		if req.Type != nil && *req.Type == "" {
+			fieldErrors = append(fieldErrors, ValidationError{
+				Field:   "type",
+				Message: "type cannot be empty",
+			})
+		}
+		if req.Config == nil {
+			fieldErrors = append(fieldErrors, ValidationError{
+				Field:   "config",
+				Message: "config is required",
+			})
+		}
+		if len(fieldErrors) > 0 {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error":   "validation failed",
+				"details": fieldErrors,
+			})
+			return
+		}
+
+		update := &config.ProviderUpdate{
+			ID:      id,
+			Enabled: req.Enabled,
+			Config:  req.Config,
+		}
+		if req.Type != nil {
+			update.Type = *req.Type
+		}
+
+		updated, err := writer.Update(update)
+		if err != nil {
+			respondProviderWriteError(c, "update", id, err)
+			return
+		}
+
+		logging.LogWithContext(c.Request.Context()).Info("Provider updated",
+			"provider_id", updated.ID,
+			"provider_type", updated.Type,
+			"enabled", updated.Enabled,
+			"config_checksum", updated.Checksum,
+		)
+
+		c.JSON(http.StatusOK, providerMutationResponse(updated))
+	}
+}
+
+// HandleSetProviderEnabled handles PATCH /api/v1/providers/:id, changing only
+// the enabled flag so a toggle never resends secrets.
+func HandleSetProviderEnabled(writer ProviderConfigWriter) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id := c.Param("id")
+
+		var req SetProviderEnabledRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error":   "invalid request body",
+				"details": err.Error(),
+			})
+			return
+		}
+		if req.Enabled == nil {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "validation failed",
+				"details": []ValidationError{{
+					Field:   "enabled",
+					Message: "enabled is required",
+				}},
+			})
+			return
+		}
+
+		updated, err := writer.SetEnabled(id, *req.Enabled)
+		if err != nil {
+			respondProviderWriteError(c, "toggle", id, err)
+			return
+		}
+
+		logging.LogWithContext(c.Request.Context()).Info("Provider enabled state changed",
+			"provider_id", updated.ID,
+			"enabled", updated.Enabled,
+			"config_checksum", updated.Checksum,
+		)
+
+		c.JSON(http.StatusOK, providerMutationResponse(updated))
+	}
+}
+
+// providerMutationResponse is the summary every write returns. Clients poll the
+// checksum against GET /providers/:id to confirm the watcher applied it.
+func providerMutationResponse(provider *config.ProviderConfig) gin.H {
+	return gin.H{
+		"id":              provider.ID,
+		"type":            provider.Type,
+		"enabled":         provider.Enabled,
+		"config_checksum": provider.Checksum,
+	}
+}
+
+// respondProviderWriteError maps writer errors to the documented responses.
+// A written-but-unreloadable file is a 500 whose text carries the loader's
+// reason, never a success with a stale checksum.
+func respondProviderWriteError(c *gin.Context, action, providerID string, err error) {
+	switch {
+	case errors.Is(err, config.ErrProviderNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": "provider not found"})
+	case errors.Is(err, config.ErrReadOnly):
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": config.ErrReadOnly.Error()})
+	case errors.Is(err, config.ErrReloadFailed):
+		logging.LogWithContext(c.Request.Context()).Error("Provider write could not be reloaded",
+			"provider_id", providerID,
+			"action", action,
+			"error", err,
+		)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+	default:
+		var validationErr *config.ValidationError
+		if errors.As(err, &validationErr) {
+			c.JSON(http.StatusBadRequest, gin.H{
+				"error": "validation failed",
+				"details": []ValidationError{{
+					Field:   validationErr.Field,
+					Message: validationErr.Message,
+				}},
+			})
+			return
+		}
+
+		logging.LogWithContext(c.Request.Context()).Error("Failed to change provider",
+			"provider_id", providerID,
+			"action", action,
+			"error", err,
+		)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": fmt.Sprintf("failed to %s provider", action),
 		})
 	}
 }

@@ -170,7 +170,16 @@ export interface Provider {
   last_test_status?: string
   /** When the registry last probed the provider; absent until the first probe. */
   status_checked_at?: string
+  /** Whether the config file currently enables the provider. */
+  enabled?: boolean
+  /** Provider-specific config with secret values masked out. */
+  config?: Record<string, unknown>
+  /** Why the watcher could not apply the latest config file, if it failed. */
+  reload_error?: string
 }
+
+/** The detail endpoint additionally exposes the editable fields. */
+export type ProviderDetail = Provider
 
 export interface ProvidersResponse {
   providers: Provider[]
@@ -189,6 +198,16 @@ export interface CreatedProvider {
   type: string
   enabled: boolean
   config_checksum: string
+}
+
+/** The summary every provider write returns. */
+export type UpdatedProvider = CreatedProvider
+
+export interface UpdateProviderInput {
+  id: string
+  type: 'telegram' | 'email'
+  enabled: boolean
+  config: Record<string, unknown>
 }
 
 export interface NotificationLogEntry {
@@ -269,12 +288,47 @@ export async function createProvider(input: CreateProviderInput): Promise<Create
 }
 
 /**
+ * Replaces a provider's mutable fields. The server keeps a blank secret and
+ * rejects a changed id or type. The returned checksum is the value the watcher
+ * must report before the change counts as applied.
+ */
+export async function updateProvider(
+  id: string,
+  input: UpdateProviderInput
+): Promise<UpdatedProvider> {
+  const response = await request(`/api/v1/providers/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  })
+
+  if (!response.ok) {
+    throw await apiErrorFromResponse('PUT', response)
+  }
+
+  return await response.json()
+}
+
+/** Toggles enabled without resending the config or its secrets. */
+export async function setProviderEnabled(id: string, enabled: boolean): Promise<UpdatedProvider> {
+  const response = await request(`/api/v1/providers/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ enabled }),
+  })
+
+  if (!response.ok) {
+    throw await apiErrorFromResponse('PATCH', response)
+  }
+
+  return await response.json()
+}
+
+/**
  * Fetches detailed information for a specific provider
  * @param id - The provider ID
  * @returns Promise resolving to provider details
  * @throws Error if the request fails or provider not found (404)
  */
-export async function fetchProviderDetail(id: string): Promise<Provider> {
+export async function fetchProviderDetail(id: string): Promise<ProviderDetail> {
   try {
     const response = await request(`/api/v1/providers/${id}`, { method: 'GET' })
 

@@ -7,7 +7,9 @@ import {
   createProvider,
   fetchProviders,
   fetchProviderDetail,
-  testProvider
+  setProviderEnabled,
+  testProvider,
+  updateProvider
 } from '../../src/services/api'
 import { isAuthRequired, provideApiKey } from '../../src/services/auth'
 import { isOffline, markOffline, markOnline } from '../../src/services/connection'
@@ -354,6 +356,108 @@ describe('API Service', () => {
       ;(global.fetch as any).mockRejectedValueOnce(new Error('Network error'))
 
       await expect(fetchProviderDetail('test-provider')).rejects.toThrow('Network error')
+    })
+  })
+
+  describe('updateProvider', () => {
+    const input = {
+      id: 'ops-telegram',
+      type: 'telegram' as const,
+      enabled: true,
+      config: {
+        bot_token: '',
+        default_chat_id: '987654321'
+      }
+    }
+
+    it('puts the mutable fields and returns the new checksum', async () => {
+      ;(global.fetch as any).mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id: 'ops-telegram',
+          type: 'telegram',
+          enabled: true,
+          config_checksum: 'checksum-2'
+        })
+      })
+
+      const result = await updateProvider('ops-telegram', input)
+
+      expect(result.config_checksum).toBe('checksum-2')
+      expect(global.fetch).toHaveBeenCalledWith(
+        `${baseUrl}/api/v1/providers/ops-telegram`,
+        expect.objectContaining({
+          method: 'PUT',
+          body: JSON.stringify(input),
+          headers: { 'Content-Type': 'application/json' }
+        })
+      )
+    })
+
+    it('preserves validation field details', async () => {
+      ;(global.fetch as any).mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        json: async () => ({
+          error: 'validation failed',
+          details: [{ field: 'default_chat_id', message: 'default_chat_id must be a valid integer' }]
+        })
+      })
+
+      await expect(updateProvider('ops-telegram', input)).rejects.toMatchObject({
+        status: 400,
+        details: [{ field: 'default_chat_id', message: 'default_chat_id must be a valid integer' }]
+      })
+    })
+
+    it('maps a 403 to the admin-key message', async () => {
+      ;(global.fetch as any).mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        json: async () => ({ error: 'admin key required' })
+      })
+
+      await expect(updateProvider('ops-telegram', input)).rejects.toThrow(WRITE_FORBIDDEN_MESSAGE)
+    })
+  })
+
+  describe('setProviderEnabled', () => {
+    it('patches only the enabled flag', async () => {
+      ;(global.fetch as any).mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id: 'ops-telegram',
+          type: 'telegram',
+          enabled: false,
+          config_checksum: 'checksum-3'
+        })
+      })
+
+      const result = await setProviderEnabled('ops-telegram', false)
+
+      expect(result.enabled).toBe(false)
+      expect(global.fetch).toHaveBeenCalledWith(
+        `${baseUrl}/api/v1/providers/ops-telegram`,
+        expect.objectContaining({
+          method: 'PATCH',
+          body: JSON.stringify({ enabled: false }),
+          headers: { 'Content-Type': 'application/json' }
+        })
+      )
+    })
+
+    it('maps a 403 to the admin-key message', async () => {
+      ;(global.fetch as any).mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        json: async () => ({ error: 'admin key required' })
+      })
+
+      await expect(setProviderEnabled('ops-telegram', false)).rejects.toThrow(
+        WRITE_FORBIDDEN_MESSAGE
+      )
     })
   })
 })
