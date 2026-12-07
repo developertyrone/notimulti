@@ -51,6 +51,18 @@ Dark-first, dense ops-console styling with a light option; grayscale wireframes 
 
 ## Implementation Decisions
 
+### Principle: the config file is the single source of truth
+
+Every create, update, enable/disable and delete **is a write to a provider config file** in `CONFIG_DIR`. There is no database row, no in-memory override, and no cache that can outlive the file. The API is a thin, validated front-end to the filesystem; the watcher is the only thing that makes a change effective.
+
+Consequences, which implementations must not weaken:
+
+- If the file write fails, the operation fails and reports it — no "applied in memory, persisted later" fallback.
+- The API never holds provider state that the file does not hold; a hand-edit and an API edit are the same kind of change and are indistinguishable to the server.
+- A change is only "applied" when the watcher has reloaded the file, which is why write responses return the config checksum and the UI polls it.
+- Validation runs before the write, using the loader's own validator, so what the API accepts is exactly what the loader accepts.
+- Deleting a provider deletes its file. Nothing else is treated as the provider's definition.
+
 ### Write API (new)
 
 - `POST /api/v1/providers` — create. Body: `{id, type, enabled, config:{…}}`. `id` must match `^[a-z0-9][a-z0-9-]{1,62}$` (no path separators, no traversal). `type` ∈ {telegram, email}. 201 on success with the provider summary, 409 if the id already exists, 400 with field errors on invalid input.
@@ -80,12 +92,19 @@ Dark-first, dense ops-console styling with a light option; grayscale wireframes 
 - On update, a blank secret field means "keep the stored value"; a non-blank value replaces it. There is no read-back endpoint for secrets, by design.
 - The UI must never log the key or secret field values, and must not render a stored secret back into the DOM.
 
-### Deployment storage (blocker to resolve before this ships)
+### Deployment storage: writable PVC, seeded from the Secret (DECIDED)
 
-- The OKD overlay mounts `/app/configs` from a Secret with `readOnly: true`; writes will fail there. The spec requires a writable config directory:
-  - Preferred: a small PVC mounted at `/app/configs`, seeded from the existing Secret on first start (init container copy), so provider edits survive restarts.
-  - Alternative: keep the Secret for read-only deployments and document that the Config UI's write actions return 503 `config directory is read-only` — degrading to view-only rather than crashing.
-- Whichever is chosen, the behaviour must be explicit: either writes work and persist across pod restarts, or the UI disables write controls with a clear reason.
+- **Decision (owner, Round 21): option 1 — PVC seeded from the existing Secret on first start.** The Config UI writes to a real volume that survives pod restarts.
+- Mechanics, in the OKD overlay:
+  - New PVC `notimulti-config` (100Mi, RWO) mounted at `/app/configs` in the main container, **read-write**.
+  - The existing `notimulti-configs` Secret is mounted into an **init container** at `/seed` (read-only), alongside the PVC at `/app/configs`.
+  - Init command: `sh -c 'cp -n /seed/. /app/configs/ 2>/dev/null; true'` — no-clobber, so a restart never overwrites UI edits with stale Secret content.
+  - The Secret remains the source of truth **for initial seeding only**.
+- Consequences that must be documented in the overlay README:
+  - Editing the Secret after first boot no longer changes the running configuration — the UI is the write path. Bootstrapping or disaster recovery means replacing PVC content (or deleting the PVC to force a re-seed).
+  - `api-keys.json` lives in `CONFIG_DIR`, so it is seeded once and then owned by the volume; key rotation happens by updating the file on the PVC (or re-seeding deliberately). This is stated explicitly because it silently changes today's `oc edit secret` workflow.
+  - The PVC is not backed by git; overlay README must describe how to inspect and back up `/app/configs`.
+- Read-only deployments (outside this overlay, e.g. a plain Secret mount) remain supported: the server returns `503 config directory is read-only` on writes and the UI disables write controls with that reason. The overlay must not rely on this path.
 
 ### UI (Vue 3 + Tailwind only, no new UI libraries)
 
@@ -125,5 +144,5 @@ Tests assert observable behaviour: HTTP responses, file contents on disk, histor
 
 - **Wireframe reference:** the approved structure is the OpenDesign artifact `index.html` in project `notimulti-ui-v2-wireframes-3bdc`; the sheet's assumptions box (poll 30s, stale >5min, page size 50, immutable id/type, blank secret keeps value) is incorporated above.
 - **The honest scope:** this is two features in one spec — a UI redesign (frontend-only) and provider CRUD (API + auth + storage). If they must ship separately, the UI redesign can land first against the existing read-only API, with Settings showing a disabled "managed by files" state.
-- **Decision needed from the owner before implementation:** writable config storage in the cluster (PVC-seeded-from-Secret vs read-only degrade). Everything else in this spec has a chosen default.
-- **Breaking-ish:** `admin` becomes a meaningful key attribute; keys without it cannot write. Default-off keeps existing behaviour but the UI's Settings page is read-only until an admin key exists.
+- **Storage decision is closed:** PVC seeded from the Secret (Round 21). No remaining owner decisions gate implementation.
+- **Breaking-ish:** `admin` becomes a meaningful key attribute; keys without it cannot write. Default-off keeps existing behaviour but the UI's Settings page is read-only until an admin key exists. Seeding puts `api-keys.json` on the PVC, so key rotation moves from `oc edit secret` to the volume — this must be called out in the release notes, not buried.
