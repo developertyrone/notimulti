@@ -207,38 +207,55 @@ entries with `"enabled": true` and a non-empty `key` are accepted:
       "id": "ci-runner",
       "key": "nm_<32 random bytes, base64url>",
       "enabled": true
+    },
+    {
+      "id": "ops-admin",
+      "key": "nm_<32 random bytes, base64url>",
+      "enabled": true,
+      "admin": true
     }
   ]
 }
 ```
 
+`"admin"` is optional and defaults to `false`. Every enabled key is send-only
+by default: it may send notifications and read history and provider
+information. Setting `"admin": true` additionally grants write authority for
+provider configuration, so existing key files keep their current behaviour
+until an operator opts a key in. A valid send-only key that attempts a provider
+write receives `403 {"error":"admin key required"}`; it is not a credential
+failure.
+
 Generate a ready-to-paste entry with the bundled `keygen` command (run from
-`backend/`):
+`backend/`). Add `-admin` to mint an admin key:
 
 ```bash
 cd backend
-go run ./cmd/keygen -id ci-runner
+go run ./cmd/keygen -id ci-runner          # send-only (default)
+go run ./cmd/keygen -id ops-admin -admin   # admin authority
 ```
 
 ```json
 {
-  "id": "ci-runner",
+  "id": "ops-admin",
   "key": "nm_...",
-  "enabled": true
+  "enabled": true,
+  "admin": true
 }
 ```
 
-There is a single scope: any valid key may send notifications, read history,
-and query providers. The browser UI asks for the key on the first `401`, stores
-it in `localStorage` under `notimulti_api_key`, retries the failed request, and
-offers **Sign out** to clear it. The key is never rendered back into the page or
-written to the logs.
+The browser UI asks for the key on the first `401`, stores it in
+`localStorage` under `notimulti_api_key`, retries the failed request, and offers
+**Sign out** to clear it. The UI's provider-configuration writes therefore need
+an admin key; read pages work with any valid key. The key is never rendered
+back into the page or written to the logs.
 
 #### Authentication errors
 
 | Status | Response body | Meaning |
 |--------|---------------|---------|
 | `401` | `{"error":"invalid or missing API key"}` | The header is missing or matches no enabled key. The response also sets `WWW-Authenticate: X-API-Key`. |
+| `403` | `{"error":"admin key required"}` | The key is valid but send-only, and the request is a provider configuration write. The credential is accepted; its authority is not sufficient. |
 | `503` | `{"error":"no API keys configured; set AUTH_DISABLED=true for local development"}` | The key file is missing, empty, or has no enabled entries (a file that is malformed at startup also leaves zero keys). This is a configuration failure, not a bad credential. |
 
 Rejections are logged at `WARN` with the client IP, method, path, and a masked
@@ -250,6 +267,8 @@ Edit `api-keys.json` and save; the configuration watcher debounces writes for
 300 ms and reloads the key set. No restart is needed.
 
 - **Add** an entry with `"enabled": true` to grant access.
+- **Promote** a key to admin by adding `"admin": true`; remove the field (or
+  set it to `false`) to demote it back to send-only.
 - **Disable** an entry by setting `"enabled": false`.
 - **Revoke** a key by deleting its entry.
 
@@ -261,7 +280,8 @@ Deleting the file revokes every key.
 
 Set `AUTH_DISABLED=true` to accept every request without a key. This is an
 explicit local-development escape hatch: anyone who can reach the port can send
-notifications and read history. The server logs a loud `WARN` at startup while
+notifications, read history, and modify provider configuration, because the
+mode also grants admin authority. The server logs a loud `WARN` at startup while
 it is enabled. Unset, `false`, and `0` keep authentication enabled; invalid
 values also keep it enabled and log a warning.
 

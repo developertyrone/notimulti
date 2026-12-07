@@ -48,18 +48,31 @@ func (s *Store) Count() int {
 	return len(s.keys)
 }
 
-// Valid reports whether candidate matches any enabled key. Every enabled key
-// is compared with a constant-time comparison; there is no early exit.
-func (s *Store) Valid(candidate string) bool {
+// Authority reports whether candidate matches any enabled key and whether the
+// matched key carries admin authority. Every enabled key is compared with a
+// constant-time comparison; there is no early exit. A send-only key is valid
+// but not admin.
+func (s *Store) Authority(candidate string) (valid, admin bool) {
 	s.mu.RLock()
 	keys := s.keys
 	s.mu.RUnlock()
 
 	var matched int
+	var adminMatched int
 	for i := range keys {
-		matched |= subtle.ConstantTimeCompare([]byte(keys[i].Key), []byte(candidate))
+		equal := subtle.ConstantTimeCompare([]byte(keys[i].Key), []byte(candidate))
+		matched |= equal
+		if keys[i].Admin {
+			adminMatched |= equal
+		}
 	}
-	return matched == 1
+	return matched == 1, adminMatched == 1
+}
+
+// Valid reports whether candidate matches any enabled key.
+func (s *Store) Valid(candidate string) bool {
+	valid, _ := s.Authority(candidate)
+	return valid
 }
 
 // Reload re-reads the key file. A malformed file keeps the last known-good

@@ -21,11 +21,15 @@ const (
 	keyRandomBytes = 32
 )
 
-// Key is one entry in the API key file.
+// Key is one entry in the API key file. Admin is optional and defaults to
+// false: a key without it may send notifications and read data, but may not
+// modify providers. The field is omitted from generated entries so existing
+// key files keep their shape unless admin authority is explicitly requested.
 type Key struct {
 	ID      string `json:"id"`
 	Key     string `json:"key"`
 	Enabled bool   `json:"enabled"`
+	Admin   bool   `json:"admin,omitempty"`
 }
 
 // GenerateKey returns a fresh API key of the form nm_ followed by 32 random
