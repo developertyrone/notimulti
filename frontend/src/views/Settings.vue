@@ -34,11 +34,15 @@
       {{ notice }}
     </div>
     <div
-      v-if="applying"
+      v-if="timeline"
+      data-testid="save-timeline"
       role="status"
-      class="rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-800 dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-200"
+      aria-live="polite"
+      class="rounded-lg border px-4 py-3 text-sm"
+      :class="timelineClasses"
     >
-      Saved. Waiting for the watcher to apply the new provider…
+      <p class="font-semibold">{{ timelineTitle }}</p>
+      <p class="mt-1">{{ timelineDetail }}</p>
     </div>
 
     <section
@@ -106,10 +110,16 @@
                 Type
               </th>
               <th scope="col" class="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Enabled
+              </th>
+              <th scope="col" class="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 Status
               </th>
               <th scope="col" class="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 Last checked
+              </th>
+              <th scope="col" class="px-6 py-3 text-right text-xs font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Actions
               </th>
             </tr>
           </thead>
@@ -137,11 +147,44 @@
               <td class="whitespace-nowrap px-6 py-4 text-sm capitalize text-slate-600 dark:text-slate-400">
                 {{ provider.type }}
               </td>
+              <td class="whitespace-nowrap px-6 py-4 text-sm">
+                <span
+                  :class="
+                    provider.enabled === false
+                      ? 'text-slate-500 dark:text-slate-400'
+                      : 'font-medium text-green-700 dark:text-emerald-400'
+                  "
+                >
+                  {{ provider.enabled === false ? 'Disabled' : 'Enabled' }}
+                </span>
+              </td>
               <td class="whitespace-nowrap px-6 py-4">
                 <StatusBadge :status="provider.status" />
               </td>
               <td class="whitespace-nowrap px-6 py-4 text-sm text-slate-500 dark:text-slate-400">
                 {{ formatDate(provider.last_updated) }}
+              </td>
+              <td class="whitespace-nowrap px-6 py-4 text-right text-sm">
+                <div class="inline-flex items-center gap-2">
+                  <button
+                    type="button"
+                    :disabled="isOffline || togglingId === provider.id"
+                    :title="isOffline ? 'Server unreachable — writes are disabled' : undefined"
+                    class="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    @click="toggleProvider(provider)"
+                  >
+                    {{ provider.enabled === false ? 'Enable' : 'Disable' }}
+                  </button>
+                  <button
+                    type="button"
+                    :disabled="isOffline"
+                    :title="isOffline ? 'Server unreachable — writes are disabled' : undefined"
+                    class="rounded-lg border border-indigo-300 px-3 py-1.5 text-sm font-medium text-indigo-700 transition-colors hover:bg-indigo-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-indigo-500/40 dark:text-indigo-300 dark:hover:bg-indigo-500/10"
+                    @click="openEditor(provider.id)"
+                  >
+                    Edit
+                  </button>
+                </div>
               </td>
             </tr>
           </tbody>
@@ -149,7 +192,21 @@
       </div>
     </section>
 
-    <ProviderCreateDrawer v-if="showCreate" @close="showCreate = false" @created="handleCreated" />
+    <ProviderCreateDrawer
+      v-if="showCreate"
+      @close="showCreate = false"
+      @saving="handleCreateSaving"
+      @save-failed="timeline = null"
+      @created="handleCreated"
+    />
+    <ProviderEditDrawer
+      v-if="editingProvider"
+      :provider="editingProvider"
+      @close="editingProvider = null"
+      @saving="handleEditSaving"
+      @save-failed="timeline = null"
+      @updated="handleUpdated"
+    />
   </div>
 </template>
 
@@ -157,23 +214,39 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import ProviderCreateDrawer from '../components/ProviderCreateDrawer.vue'
+import ProviderEditDrawer from '../components/ProviderEditDrawer.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import {
   fetchProviderDetail,
   fetchProviders,
+  setProviderEnabled,
   type CreatedProvider,
   type Provider,
+  type ProviderDetail,
 } from '../services/api'
+import { isOffline } from '../services/connection'
 
-const APPLY_POLL_INTERVAL_MS = 250
+// The save timeline follows the checksum, not the write response: pending
+// until the watcher reports the new checksum, applied only then.
+const APPLY_POLL_INTERVAL_MS = 1000
 const APPLY_POLL_TIMEOUT_MS = 10000
+
+type TimelineState = 'saving' | 'pending' | 'applied' | 'reload-failed'
+
+interface SaveTimeline {
+  state: TimelineState
+  providerId: string
+  message?: string
+}
 
 const providers = ref<Provider[]>([])
 const loading = ref(true)
 const error = ref<string | null>(null)
 const showCreate = ref(false)
-const applying = ref(false)
+const editingProvider = ref<ProviderDetail | null>(null)
+const togglingId = ref<string | null>(null)
 const notice = ref<string | null>(null)
+const timeline = ref<SaveTimeline | null>(null)
 
 // The dashboard's Edit action deep-links here with ?provider=<id>, so the row
 // the operator came for is highlighted as soon as the table renders.
@@ -181,6 +254,51 @@ const route = useRoute()
 const selectedProviderId = computed(() => {
   const value = route?.query?.provider
   return typeof value === 'string' ? value : ''
+})
+
+const timelineTitle = computed(() => {
+  switch (timeline.value?.state) {
+    case 'saving':
+      return 'Saving…'
+    case 'pending':
+      return 'Pending reload'
+    case 'applied':
+      return 'Applied'
+    case 'reload-failed':
+      return 'Reload failed'
+    default:
+      return ''
+  }
+})
+
+const timelineDetail = computed(() => {
+  if (!timeline.value) return ''
+  const { state, providerId, message } = timeline.value
+  const name = providerId ? `Provider "${providerId}"` : 'The provider'
+
+  switch (state) {
+    case 'saving':
+      return `${name} is being written to CONFIG_DIR.`
+    case 'pending':
+      return `${name} was saved. Waiting for the watcher to reload it…`
+    case 'applied':
+      return `${name} was reloaded by the watcher.`
+    case 'reload-failed':
+      return message
+        ? `${name} could not be reloaded: ${message}`
+        : `${name} could not be reloaded. The server did not confirm the change.`
+  }
+})
+
+const timelineClasses = computed(() => {
+  switch (timeline.value?.state) {
+    case 'applied':
+      return 'border-green-200 bg-green-50 text-green-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200'
+    case 'reload-failed':
+      return 'border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300'
+    default:
+      return 'border-indigo-200 bg-indigo-50 text-indigo-800 dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-200'
+  }
 })
 
 async function loadProviders(): Promise<void> {
@@ -201,18 +319,27 @@ function formatDate(value: string): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
 }
 
+interface ApplyOutcome {
+  applied: boolean
+  message?: string
+}
+
 /**
- * A created provider is applied when the watcher has reloaded its checksum.
- * Poll the detail endpoint rather than assuming the write is live.
+ * Poll the detail endpoint until it reports the checksum the write returned.
+ * A reload error means the watcher rejected the file, so surface the server's
+ * text instead of waiting out the full timeout.
  */
-async function waitForApplied(created: CreatedProvider): Promise<boolean> {
+async function waitForApplied(result: CreatedProvider): Promise<ApplyOutcome> {
   const deadline = Date.now() + APPLY_POLL_TIMEOUT_MS
 
   while (Date.now() < deadline) {
     try {
-      const detail = await fetchProviderDetail(created.id)
-      if (detail.config_checksum === created.config_checksum) {
-        return true
+      const detail = await fetchProviderDetail(result.id)
+      if (detail.reload_error) {
+        return { applied: false, message: detail.reload_error }
+      }
+      if (detail.config_checksum === result.config_checksum) {
+        return { applied: true }
       }
     } catch {
       // The watcher has not registered the provider yet; keep polling.
@@ -220,22 +347,73 @@ async function waitForApplied(created: CreatedProvider): Promise<boolean> {
     await new Promise((resolve) => setTimeout(resolve, APPLY_POLL_INTERVAL_MS))
   }
 
-  return false
+  return {
+    applied: false,
+    message: 'The server did not confirm the reload within 10 seconds.'
+  }
+}
+
+async function applyMutation(result: CreatedProvider): Promise<void> {
+  notice.value = null
+  timeline.value = { state: 'pending', providerId: result.id }
+
+  const outcome = await waitForApplied(result)
+  timeline.value = outcome.applied
+    ? { state: 'applied', providerId: result.id }
+    : { state: 'reload-failed', providerId: result.id, message: outcome.message }
+
+  await loadProviders()
+}
+
+function handleCreateSaving(): void {
+  timeline.value = { state: 'saving', providerId: '' }
+}
+
+function handleEditSaving(): void {
+  timeline.value = editingProvider.value
+    ? { state: 'saving', providerId: editingProvider.value.id }
+    : null
 }
 
 async function handleCreated(created: CreatedProvider): Promise<void> {
   showCreate.value = false
-  applying.value = true
+  await applyMutation(created)
+}
+
+async function handleUpdated(updated: CreatedProvider): Promise<void> {
+  editingProvider.value = null
+  await applyMutation(updated)
+}
+
+async function openEditor(id: string): Promise<void> {
+  if (isOffline.value) return
+
   notice.value = null
+  try {
+    editingProvider.value = await fetchProviderDetail(id)
+  } catch (err) {
+    notice.value = err instanceof Error ? err.message : `Could not load provider "${id}".`
+  }
+}
+
+async function toggleProvider(provider: Provider): Promise<void> {
+  if (isOffline.value || togglingId.value) return
+
+  const nextEnabled = provider.enabled === false
+  togglingId.value = provider.id
+  notice.value = null
+  timeline.value = { state: 'saving', providerId: provider.id }
 
   try {
-    const applied = await waitForApplied(created)
-    if (!applied) {
-      notice.value = `Provider "${created.id}" was saved, but the server has not confirmed the reload yet.`
-    }
+    const result = await setProviderEnabled(provider.id, nextEnabled)
+    await applyMutation(result)
+  } catch (err) {
+    // A 403 keeps the key modal closed: the key is valid, its authority is not.
+    timeline.value = null
+    notice.value = err instanceof Error ? err.message : `Could not change provider "${provider.id}".`
     await loadProviders()
   } finally {
-    applying.value = false
+    togglingId.value = null
   }
 }
 

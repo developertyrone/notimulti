@@ -207,11 +207,15 @@ func (w *Watcher) handleCreateOrWrite(path, configID string) {
 	// Load the configuration
 	config, err := w.loader.LoadFile(path)
 	if err != nil {
+		// Keep the reason so the detail endpoint can report an honest
+		// "reload failed" instead of leaving the UI to time out silently.
+		w.registry.RecordConfigReloadError(configID, err.Error())
 		w.logger.Error("Failed to load configuration",
 			"file", filepath.Base(path),
 			"error", err)
 		return
 	}
+	w.registry.ClearConfigReloadError(configID)
 
 	// Skip disabled providers
 	if !config.Enabled {
@@ -220,6 +224,9 @@ func (w *Watcher) handleCreateOrWrite(path, configID string) {
 		if _, err := w.registry.Get(configID); err == nil {
 			w.handleRemove(configID)
 		}
+		// Disabled providers have no registry entry, so record the checksum the
+		// watcher processed; that is what lets the UI confirm the toggle.
+		w.registry.SetInactiveConfigChecksum(configID, config.Checksum)
 		return
 	}
 

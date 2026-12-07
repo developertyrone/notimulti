@@ -20,9 +20,17 @@ var (
 	// already exists. Creation never overwrites an existing provider.
 	ErrProviderExists = errors.New("provider already exists")
 
+	// ErrProviderNotFound is returned when an update targets an id that has no
+	// provider config file.
+	ErrProviderNotFound = errors.New("provider not found")
+
 	// ErrReadOnly is returned when the config directory cannot be written.
 	// It maps to the documented 503 response, not a generic server error.
 	ErrReadOnly = errors.New("config directory is read-only")
+
+	// ErrReloadFailed is returned when a file was written but the loader could
+	// not read it back. The write happened, so callers must not report success.
+	ErrReloadFailed = errors.New("reload failed")
 )
 
 // providerIDPattern is the id shape accepted by the write API: 2-63
@@ -52,6 +60,36 @@ func ValidateProviderID(id string) error {
 // the config directory. The API key file is the only such file today.
 func IsReservedID(id string) bool {
 	return id == strings.TrimSuffix(auth.KeyFileName, ".json")
+}
+
+// ValidateExistingProviderID validates an id used to address an existing
+// provider file. It applies the loader's historical id rule rather than the
+// stricter create rule, so a hand-written provider can still be edited through
+// the API. The pattern also prevents path traversal through the path parameter.
+func ValidateExistingProviderID(id string) error {
+	if id == "" {
+		return &ValidationError{Field: "id", Message: "id is required"}
+	}
+	if !idPattern.MatchString(id) {
+		return &ValidationError{
+			Field:   "id",
+			Message: "id must contain only lowercase letters, numbers, and hyphens",
+		}
+	}
+	if IsReservedID(id) {
+		return &ValidationError{Field: "id", Message: fmt.Sprintf("id %q is reserved", id)}
+	}
+	return nil
+}
+
+// ProviderUpdate describes the mutable parts of an existing provider. A nil
+// Enabled keeps the stored value; a nil Config keeps the stored config. Type is
+// empty when unchanged and is rejected when it differs from the file.
+type ProviderUpdate struct {
+	ID      string
+	Type    string
+	Enabled *bool
+	Config  map[string]interface{}
 }
 
 // Writer persists provider configurations into the watched config directory.
@@ -84,12 +122,6 @@ func (w *Writer) Create(provider *ProviderConfig) (*ProviderConfig, error) {
 		return nil, fmt.Errorf("validate provider %s: %w", provider.ID, err)
 	}
 
-	data, err := json.MarshalIndent(provider, "", "  ")
-	if err != nil {
-		return nil, fmt.Errorf("encode provider %s: %w", provider.ID, err)
-	}
-	data = append(data, '\n')
-
 	filename := provider.ID + ".json"
 	path := filepath.Join(w.configDir, filename)
 
@@ -102,17 +134,153 @@ func (w *Writer) Create(provider *ProviderConfig) (*ProviderConfig, error) {
 		return nil, fmt.Errorf("check provider %s: %w", provider.ID, classifyWriteError(err))
 	}
 
+	return w.writeLocked(provider)
+}
+
+// Get loads one provider config from disk. It is the read side used by the
+// detail endpoint's editable fields; the file remains the source of truth.
+func (w *Writer) Get(id string) (*ProviderConfig, error) {
+	if err := ValidateExistingProviderID(id); err != nil {
+		return nil, err
+	}
+	return w.load(id)
+}
+
+// List loads every provider config from disk. Invalid files are skipped by the
+// loader (and reported to stderr), matching the watcher's behaviour.
+func (w *Writer) List() ([]*ProviderConfig, error) {
+	configs, err := NewLoader(w.configDir).LoadAll()
+	if err != nil {
+		return nil, fmt.Errorf("list providers: %w", err)
+	}
+	return configs, nil
+}
+
+// Update replaces the mutable parts of an existing provider. The id and type
+// are fixed by the existing file. Secrets left empty in the submitted config
+// keep their stored values, which is what lets the edit form omit them.
+func (w *Writer) Update(update *ProviderUpdate) (*ProviderConfig, error) {
+	if update == nil {
+		return nil, fmt.Errorf("provider update cannot be nil")
+	}
+	if err := ValidateExistingProviderID(update.ID); err != nil {
+		return nil, err
+	}
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	existing, err := w.load(update.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	if update.Type != "" && update.Type != existing.Type {
+		return nil, &ValidationError{
+			Field:   "type",
+			Message: "type cannot be changed after creation",
+		}
+	}
+
+	mergedConfig := existing.Config
+	if update.Config != nil {
+		mergedConfig = mergeSecrets(existing.Type, update.Config, existing.Config)
+	}
+
+	enabled := existing.Enabled
+	if update.Enabled != nil {
+		enabled = *update.Enabled
+	}
+
+	provider := &ProviderConfig{
+		ID:      existing.ID,
+		Type:    existing.Type,
+		Enabled: enabled,
+		Config:  mergedConfig,
+	}
+	if err := ValidateConfig(provider); err != nil {
+		return nil, err
+	}
+
+	return w.writeLocked(provider)
+}
+
+// SetEnabled toggles only the enabled flag, preserving the stored config
+// (including secrets the caller never sent).
+func (w *Writer) SetEnabled(id string, enabled bool) (*ProviderConfig, error) {
+	return w.Update(&ProviderUpdate{ID: id, Enabled: &enabled})
+}
+
+// writeLocked validates, atomically replaces the provider file, and returns
+// the config as reloaded through the watcher's own loader. Callers hold w.mu.
+func (w *Writer) writeLocked(provider *ProviderConfig) (*ProviderConfig, error) {
+	if err := ValidateConfig(provider); err != nil {
+		return nil, err
+	}
+
+	data, err := json.MarshalIndent(provider, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("encode provider %s: %w", provider.ID, err)
+	}
+	data = append(data, '\n')
+
+	filename := provider.ID + ".json"
 	if err := writeFileAtomic(w.configDir, filename, data); err != nil {
 		return nil, err
 	}
 
 	// Reload through the watcher's own path so the response's checksum is
 	// exactly what GET /providers will report once the watcher applies it.
-	loaded, err := NewLoader(w.configDir).LoadFile(path)
+	loaded, err := NewLoader(w.configDir).LoadFile(filepath.Join(w.configDir, filename))
 	if err != nil {
-		return nil, fmt.Errorf("reload written provider %s: %w", provider.ID, err)
+		return nil, fmt.Errorf("%w: %w", ErrReloadFailed, err)
 	}
 	return loaded, nil
+}
+
+// load reads and validates an existing provider file.
+func (w *Writer) load(id string) (*ProviderConfig, error) {
+	path := filepath.Join(w.configDir, id+".json")
+	loaded, err := NewLoader(w.configDir).LoadFile(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("%w: %s", ErrProviderNotFound, id)
+		}
+		return nil, fmt.Errorf("load provider %s: %w", id, err)
+	}
+	return loaded, nil
+}
+
+// mergeSecrets copies the submitted config and restores any secret the caller
+// left blank or omitted. An empty secret field means "unchanged".
+func mergeSecrets(providerType string, submitted, stored map[string]interface{}) map[string]interface{} {
+	merged := make(map[string]interface{}, len(submitted))
+	for key, value := range submitted {
+		merged[key] = value
+	}
+
+	for _, key := range secretKeys(providerType) {
+		value, ok := merged[key].(string)
+		if ok && value != "" {
+			continue
+		}
+		if storedValue, ok := stored[key]; ok {
+			merged[key] = storedValue
+		}
+	}
+
+	return merged
+}
+
+func secretKeys(providerType string) []string {
+	switch providerType {
+	case "telegram":
+		return []string{"bot_token"}
+	case "email":
+		return []string{"password"}
+	default:
+		return nil
+	}
 }
 
 // writeFileAtomic writes data to a hidden temp file in dir, fsyncs it, and
