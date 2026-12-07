@@ -124,6 +124,8 @@ export interface Provider {
   config_checksum?: string
   last_test_at?: string
   last_test_status?: string
+  /** When the registry last probed the provider; absent until the first probe. */
+  status_checked_at?: string
 }
 
 export interface ProvidersResponse {
