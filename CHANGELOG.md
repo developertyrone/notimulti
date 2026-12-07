@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Background provider status refresh**: `STATUS_REFRESH_SECONDS` (default 30, clamped to 5–300) controls the registry refresh loop, and provider responses expose the additive `status_checked_at` timestamp.
 
 ### Changed
+- **Kubernetes config storage is now a writable PVC seeded from the Secret**: the OKD overlay mounts `notimulti-config` (100Mi, RWO) at `/app/configs` read-write so provider CRUD persists, and an init container seeds a fresh volume from the `notimulti-config` Secret with `cp -n` (no-clobber). After first boot the Secret is bootstrap-only: edits to it no longer reach the running configuration, and `api-keys.json` lives on the PVC, so key rotation moves from `oc edit secret` to updating the file on the volume. See `deploy/k8s/overlays/okd-hermes-playground/README.md`.
 - `GET /api/v1/providers` and `GET /api/v1/providers/:id` now serve cached provider status instead of performing live probes per request, so dashboard polling no longer blocks on Telegram or SMTP round-trips.
 - Telegram sends use `github.com/PaulSonOfLars/gotgbot/v2` with context-aware requests and real HTTP timeouts.
 - Email sends use `github.com/wneessen/go-mail` with `DialAndSendWithContext`, so the configured timeout bounds dial, TLS, AUTH, and send.

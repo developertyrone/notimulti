@@ -11,6 +11,19 @@ spec:
     requests:
       storage: 1Gi
 ---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: notimulti-config
+  namespace: hermes-playground
+  labels: {app: notimulti}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: main-ssd
+  resources:
+    requests:
+      storage: 100Mi
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -32,6 +45,22 @@ spec:
         runAsNonRoot: true
         fsGroup: 1000830000
         seccompProfile: {type: RuntimeDefault}
+      # Seed an empty config PVC from the bootstrap Secret. `cp -n` is
+      # no-clobber, so a restart never replaces UI edits with stale Secret
+      # content. The glob dereferences the Secret's ..data symlinks, leaving
+      # plain files on the volume; the app image is reused because it already
+      # provides sh and cp.
+      initContainers:
+      - name: seed-configs
+        image: docker.io/developertyrone/notimulti:1.0.19
+        imagePullPolicy: IfNotPresent
+        command: ["sh", "-c", "cp -n /seed/* /app/configs/ 2>/dev/null; true"]
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities: {drop: ["ALL"]}
+        volumeMounts:
+        - {name: config-seed, mountPath: /seed, readOnly: true}
+        - {name: config, mountPath: /app/configs}
       containers:
       - name: notimulti
         image: docker.io/developertyrone/notimulti:1.0.19
@@ -67,13 +96,18 @@ spec:
           requests: {cpu: 50m, memory: 64Mi}
           limits: {memory: 256Mi}
         volumeMounts:
-        - {name: configs, mountPath: /app/configs, readOnly: true}
+        # Read-write: the provider write API persists config files here.
+        - {name: config, mountPath: /app/configs}
         - {name: data, mountPath: /app/data}
       volumes:
-      # Created out-of-band from local files (never from git):
+      # Bootstrap source only. Created out-of-band from local files (never from
+      # git):
       #   oc create secret generic notimulti-config ... --from-file=api-keys.json --from-file=telegram-alerts.json
-      - name: configs
+      # Existing files on the PVC always win; the Secret cannot update them.
+      - name: config-seed
         secret: {secretName: notimulti-config}
+      - name: config
+        persistentVolumeClaim: {claimName: notimulti-config}
       - name: data
         persistentVolumeClaim: {claimName: notimulti-data}
 ---
