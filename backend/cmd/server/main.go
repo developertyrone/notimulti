@@ -223,8 +223,10 @@ func main() {
 	watcher.Start()
 	logger.Info("Configuration watcher started", "directory", configDir)
 
-	// Setup API router and serve frontend from built assets (copied into /app/cmd/server/dist)
-	router := api.SetupRouter(registry, repo, pipeline, Version, keyStore, authDisabled)
+	// Setup API router and serve frontend from built assets (copied into /app/cmd/server/dist).
+	// Provider writes go through the watched config directory, like hand edits.
+	providerWriter := config.NewWriter(configDir)
+	router := api.SetupRouter(registry, repo, pipeline, Version, keyStore, authDisabled, api.WithProviderWriter(providerWriter))
 	api.ServeFrontendFromDisk(router, "./cmd/server/dist")
 
 	// Get server port
