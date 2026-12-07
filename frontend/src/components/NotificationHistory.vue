@@ -167,7 +167,49 @@
       v-else
       class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900"
     >
-      <div class="overflow-x-auto">
+      <ul
+        class="divide-y divide-slate-200 dark:divide-slate-800 sm:hidden"
+        data-testid="notification-cards"
+      >
+        <li v-for="notification in notifications" :key="notification.id">
+          <button
+            type="button"
+            data-testid="notification-card"
+            class="block w-full px-4 py-4 text-left transition-colors hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-500 dark:hover:bg-slate-800/50"
+            @click="showDetail(notification)"
+          >
+            <span class="flex items-start justify-between gap-3">
+              <span class="min-w-0">
+                <span class="block break-words text-sm font-medium text-slate-900 dark:text-slate-100">
+                  {{ notification.provider_id }}
+                  <span
+                    v-if="notification.is_test"
+                    class="ml-2 inline-flex items-center rounded-full bg-blue-100 px-2 py-0.5 text-xs font-semibold text-blue-800 dark:bg-blue-500/15 dark:text-blue-300"
+                  >
+                    TEST
+                  </span>
+                </span>
+                <span class="mt-0.5 block text-xs capitalize text-slate-500 dark:text-slate-400">
+                  {{ notification.provider_type }}
+                </span>
+              </span>
+              <StatusBadge :status="notification.status" class="flex-shrink-0" />
+            </span>
+            <span class="mt-2 block break-words text-sm text-slate-700 dark:text-slate-300">
+              {{ notification.subject || truncate(notification.message, 80) }}
+            </span>
+            <time
+              class="mt-1 block text-xs text-slate-500 dark:text-slate-400"
+              :datetime="notification.created_at"
+              :title="formatDate(notification.created_at)"
+            >
+              {{ formatRelativeTime(notification.created_at) }}
+            </time>
+          </button>
+        </li>
+      </ul>
+
+      <div class="hidden overflow-x-auto sm:block" data-testid="notification-table">
         <table class="min-w-full divide-y divide-slate-200 dark:divide-slate-800">
           <thead class="bg-slate-50 dark:bg-slate-950/50">
             <tr>
@@ -483,6 +525,30 @@ function formatDate(dateString: string | null | undefined): string {
   if (!dateString) return ''
   const date = new Date(dateString)
   return Number.isNaN(date.getTime()) ? dateString : date.toLocaleString()
+}
+
+/** Compact age for the mobile cards; the full timestamp stays in the title. */
+function formatRelativeTime(dateString: string | null | undefined): string {
+  if (!dateString) return ''
+  const date = new Date(dateString)
+  if (Number.isNaN(date.getTime())) return dateString
+
+  const seconds = Math.round((Date.now() - date.getTime()) / 1000)
+  if (seconds < 60) return 'just now'
+
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes} min ago`
+
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} hr ago`
+
+  const days = Math.floor(hours / 24)
+  if (days < 30) return `${days} day${days === 1 ? '' : 's'} ago`
+
+  const months = Math.floor(days / 30)
+  if (months < 12) return `${months} mo ago`
+
+  return `${Math.floor(months / 12)} yr ago`
 }
 
 // Browser back/forward and hand-edited URLs update the filters. Our own

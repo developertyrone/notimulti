@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import NotificationHistory from '../../src/components/NotificationHistory.vue'
@@ -78,6 +78,77 @@ describe('NotificationHistory', () => {
       }
     ])
     vi.mocked(api.getNotificationHistory).mockResolvedValue(response([entry()]))
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('renders every notification as a stacked mobile card with relative time', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-07T14:00:00Z'))
+    vi.mocked(api.getNotificationHistory).mockResolvedValue(
+      response([
+        entry({
+          id: 20,
+          subject: 'Build finished',
+          status: 'sent',
+          created_at: '2026-12-07T12:00:00Z'
+        }),
+        entry({
+          id: 21,
+          provider_id: 'email-ops',
+          provider_type: 'email',
+          recipient: 'oncall@example.com',
+          message: 'disk almost full',
+          subject: null,
+          status: 'failed',
+          created_at: '2026-12-07T13:59:30Z'
+        })
+      ])
+    )
+
+    const { wrapper } = await mountHistory()
+
+    const cards = wrapper.findAll('[data-testid="notification-card"]')
+    expect(cards).toHaveLength(2)
+
+    expect(cards[0].text()).toContain('telegram-ops')
+    expect(cards[0].text()).toContain('telegram')
+    expect(cards[0].text()).toContain('Sent')
+    expect(cards[0].text()).toContain('Build finished')
+    expect(cards[0].text()).toContain('2 hr ago')
+
+    expect(cards[1].text()).toContain('email-ops')
+    expect(cards[1].text()).toContain('Failed')
+    expect(cards[1].text()).toContain('disk almost full')
+    expect(cards[1].text()).toContain('just now')
+  })
+
+  it('opens the detail view when a mobile card is clicked', async () => {
+    vi.mocked(api.getNotificationHistory).mockResolvedValue(
+      response([entry({ id: 77 })])
+    )
+
+    const { wrapper } = await mountHistory()
+
+    await wrapper.get('[data-testid="notification-card"]').trigger('click')
+
+    expect(wrapper.emitted('show-detail')).toHaveLength(1)
+    expect(wrapper.emitted('show-detail')![0][0]).toMatchObject({ id: 77 })
+  })
+
+  it('keeps the desktop table presentation with every notification', async () => {
+    vi.mocked(api.getNotificationHistory).mockResolvedValue(
+      response([entry({ id: 20 }), entry({ id: 21, provider_id: 'email-ops' })])
+    )
+
+    const { wrapper } = await mountHistory()
+
+    const table = wrapper.get('[data-testid="notification-table"]')
+    expect(table.findAll('tbody tr')).toHaveLength(2)
+    expect(table.text()).toContain('telegram-ops')
+    expect(table.text()).toContain('email-ops')
   })
 
   it('renders notification rows after loading', async () => {
