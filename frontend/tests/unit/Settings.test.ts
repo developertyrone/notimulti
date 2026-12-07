@@ -2,14 +2,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import Settings from '../../src/views/Settings.vue'
+import DeleteProviderDialog from '../../src/components/DeleteProviderDialog.vue'
 import ProviderCreateDrawer from '../../src/components/ProviderCreateDrawer.vue'
 import ProviderEditDrawer from '../../src/components/ProviderEditDrawer.vue'
 import {
   ApiError,
   WRITE_FORBIDDEN_MESSAGE,
+  deleteProvider,
   fetchProviderDetail,
   fetchProviders,
   setProviderEnabled,
+  testProvider,
   updateProvider
 } from '../../src/services/api'
 import { isAuthRequired } from '../../src/services/auth'
@@ -21,7 +24,9 @@ vi.mock('../../src/services/api', async (importOriginal) => {
     fetchProviders: vi.fn(),
     fetchProviderDetail: vi.fn(),
     setProviderEnabled: vi.fn(),
-    updateProvider: vi.fn()
+    updateProvider: vi.fn(),
+    testProvider: vi.fn(),
+    deleteProvider: vi.fn()
   }
 })
 
@@ -64,6 +69,8 @@ describe('Settings', () => {
     vi.mocked(fetchProviderDetail).mockReset()
     vi.mocked(setProviderEnabled).mockReset()
     vi.mocked(updateProvider).mockReset()
+    vi.mocked(testProvider).mockReset()
+    vi.mocked(deleteProvider).mockReset()
   })
 
   afterEach(() => {
@@ -118,10 +125,141 @@ describe('Settings', () => {
     expect(wrapper.text()).toContain('Disabled')
 
     const buttonLabels = wrapper.findAll('button').map((button) => button.text())
+    expect(buttonLabels).toContain('Test')
     expect(buttonLabels).toContain('Edit')
     expect(buttonLabels).toContain('Disable')
     expect(buttonLabels).toContain('Enable')
-    expect(buttonLabels).not.toContain('Delete')
+    expect(buttonLabels).toContain('Delete')
+  })
+
+  it('shows the persisted last test result, time and error on the row', async () => {
+    vi.mocked(fetchProviders).mockResolvedValue([
+      {
+        ...telegramProvider,
+        last_test_at: '2026-12-07T11:30:00Z',
+        last_test_status: 'failed',
+        error_message: 'smtp authentication failed'
+      }
+    ])
+
+    const wrapper = await mountSettings()
+    await flushPromises()
+
+    const row = wrapper.findAll('tr').find((candidate) => candidate.text().includes('ops-telegram'))
+    expect(row!.text()).toContain('Failed')
+    expect(row!.text()).toContain(new Date('2026-12-07T11:30:00Z').toLocaleString())
+    expect(row!.text()).toContain('smtp authentication failed')
+  })
+
+  it('runs a test send and shows the result and time on the row', async () => {
+    vi.mocked(fetchProviders).mockResolvedValue([telegramProvider])
+    vi.mocked(testProvider).mockResolvedValue({
+      result: 'success',
+      message: 'Test notification sent successfully',
+      tested_at: '2026-12-07T12:00:00Z'
+    })
+
+    const wrapper = await mountSettings()
+    await flushPromises()
+
+    const test = wrapper.findAll('button').find((button) => button.text() === 'Test')
+    await test!.trigger('click')
+    await flushPromises()
+
+    expect(testProvider).toHaveBeenCalledWith('ops-telegram')
+
+    const row = wrapper.findAll('tr').find((candidate) => candidate.text().includes('ops-telegram'))
+    expect(row!.text()).toContain('Success')
+    expect(row!.text()).toContain(new Date('2026-12-07T12:00:00Z').toLocaleString())
+  })
+
+  it('shows the provider’s actual error text when a test send fails', async () => {
+    const errorText =
+      'test notification failed: non-retryable error: dial failed: SMTP AUTH failed: 535 "5.7.8 authentication failed"'
+    vi.mocked(fetchProviders).mockResolvedValue([telegramProvider])
+    vi.mocked(testProvider).mockResolvedValue({
+      result: 'failed',
+      message: 'Test notification failed',
+      error_details: errorText,
+      tested_at: '2026-12-07T12:05:00Z'
+    })
+
+    const wrapper = await mountSettings()
+    await flushPromises()
+
+    const test = wrapper.findAll('button').find((button) => button.text() === 'Test')
+    await test!.trigger('click')
+    await flushPromises()
+
+    const row = wrapper.findAll('tr').find((candidate) => candidate.text().includes('ops-telegram'))
+    expect(row!.text()).toContain('Failed')
+    expect(row!.text()).toContain(errorText)
+    expect(row!.text()).toContain(new Date('2026-12-07T12:05:00Z').toLocaleString())
+  })
+
+  it('requires confirmation naming the provider before deleting', async () => {
+    vi.mocked(fetchProviders)
+      .mockResolvedValueOnce([telegramProvider])
+      .mockResolvedValueOnce([])
+    vi.mocked(deleteProvider).mockResolvedValue(undefined)
+
+    const wrapper = await mountSettings()
+    await flushPromises()
+
+    const openDelete = () =>
+      wrapper.findAll('button').find((button) => button.text() === 'Delete')!.trigger('click')
+
+    await openDelete()
+    await flushPromises()
+
+    const dialog = wrapper.findComponent(DeleteProviderDialog)
+    expect(dialog.exists()).toBe(true)
+    expect(dialog.text()).toContain('ops-telegram')
+    expect(dialog.text()).toContain('notification history')
+    expect(deleteProvider).not.toHaveBeenCalled()
+
+    const cancel = dialog.findAll('button').find((button) => button.text() === 'Cancel')
+    await cancel!.trigger('click')
+    await flushPromises()
+    expect(wrapper.findComponent(DeleteProviderDialog).exists()).toBe(false)
+    expect(deleteProvider).not.toHaveBeenCalled()
+
+    await openDelete()
+    await flushPromises()
+    await wrapper.get('[data-testid="confirm-delete"]').trigger('click')
+    await flushPromises()
+
+    expect(deleteProvider).toHaveBeenCalledWith('ops-telegram')
+    expect(wrapper.findComponent(DeleteProviderDialog).exists()).toBe(false)
+    expect(wrapper.text()).toContain('deleted')
+    expect(wrapper.text()).toContain('notification history')
+    expect(
+      wrapper.findAll('tr').find((candidate) => candidate.text().includes('ops-telegram'))
+    ).toBeUndefined()
+  })
+
+  it('keeps the confirmation open with the admin-key message on a 403 delete', async () => {
+    vi.mocked(fetchProviders).mockResolvedValue([telegramProvider])
+    vi.mocked(deleteProvider).mockRejectedValue(
+      new ApiError(403, WRITE_FORBIDDEN_MESSAGE)
+    )
+
+    const wrapper = await mountSettings()
+    await flushPromises()
+
+    const openDelete = wrapper.findAll('button').find((button) => button.text() === 'Delete')
+    await openDelete!.trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="confirm-delete"]').trigger('click')
+    await flushPromises()
+
+    const dialog = wrapper.findComponent(DeleteProviderDialog)
+    expect(dialog.exists()).toBe(true)
+    expect(dialog.text()).toContain(WRITE_FORBIDDEN_MESSAGE)
+    expect(fetchProviders).toHaveBeenCalledTimes(1)
+    expect(
+      wrapper.findAll('tr').find((candidate) => candidate.text().includes('ops-telegram'))
+    ).toBeDefined()
   })
 
   it('waits for the applied checksum and refreshes the list after create', async () => {

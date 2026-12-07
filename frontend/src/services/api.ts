@@ -323,6 +323,18 @@ export async function setProviderEnabled(id: string, enabled: boolean): Promise<
 }
 
 /**
+ * Deletes a provider's config file. The server keeps the provider's
+ * notification history as an audit trail; only the configuration is removed.
+ */
+export async function deleteProvider(id: string): Promise<void> {
+  const response = await request(`/api/v1/providers/${id}`, { method: 'DELETE' })
+
+  if (!response.ok) {
+    throw await apiErrorFromResponse('DELETE', response)
+  }
+}
+
+/**
  * Fetches detailed information for a specific provider
  * @param id - The provider ID
  * @returns Promise resolving to provider details
@@ -402,13 +414,22 @@ export async function getNotificationDetail(id: number): Promise<NotificationLog
   }
 }
 
+/** The outcome of a real test delivery through a provider. */
+export interface ProviderTestResult {
+  result: 'success' | 'failed'
+  message: string
+  /** The provider's actual error text when the test delivery failed. */
+  error_details?: string
+  tested_at: string
+}
+
 /**
  * Tests a provider configuration by sending a test notification
  * @param providerId - The provider ID to test
  * @returns Promise resolving to test result
  * @throws Error if the request fails
  */
-export async function testProvider(providerId: string): Promise<any> {
+export async function testProvider(providerId: string): Promise<ProviderTestResult> {
   try {
     const response = await request(`/api/v1/providers/${providerId}/test`, { method: 'POST' })
 

@@ -5,6 +5,7 @@ import {
   apiErrorForResponse,
   checkServerReachable,
   createProvider,
+  deleteProvider,
   fetchProviders,
   fetchProviderDetail,
   setProviderEnabled,
@@ -300,6 +301,46 @@ describe('API Service', () => {
 
       await expect(createProvider(input)).rejects.toThrow(WRITE_FORBIDDEN_MESSAGE)
       expect(isAuthRequired.value).toBe(false)
+    })
+  })
+
+  describe('deleteProvider', () => {
+    it('sends DELETE and resolves on 204', async () => {
+      ;(global.fetch as any).mockResolvedValueOnce({ ok: true, status: 204 })
+
+      await expect(deleteProvider('ops-telegram')).resolves.toBeUndefined()
+
+      expect(global.fetch).toHaveBeenCalledWith(
+        `${baseUrl}/api/v1/providers/ops-telegram`,
+        expect.objectContaining({
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' }
+        })
+      )
+    })
+
+    it('maps a 403 to the admin-key message', async () => {
+      ;(global.fetch as any).mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        json: async () => ({ error: 'admin key required' })
+      })
+
+      await expect(deleteProvider('ops-telegram')).rejects.toThrow(WRITE_FORBIDDEN_MESSAGE)
+      expect(isAuthRequired.value).toBe(false)
+    })
+
+    it('surfaces a 404 as a not-found error', async () => {
+      ;(global.fetch as any).mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+        json: async () => ({ error: 'provider not found' })
+      })
+
+      await expect(deleteProvider('never-existed')).rejects.toMatchObject({
+        status: 404,
+        message: 'provider not found'
+      })
     })
   })
 
