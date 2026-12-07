@@ -9,14 +9,23 @@ const JSON_HEADERS = { 'Content-Type': 'application/json' }
 /** Shown when a write is rejected because the stored key is not an admin key. */
 export const WRITE_FORBIDDEN_MESSAGE = 'This key cannot modify providers.'
 
+/** A field-level validation error returned by the API. */
+export interface ApiFieldError {
+  field: string
+  message: string
+}
+
 /** An HTTP failure with the status attached, so views can react precisely. */
 export class ApiError extends Error {
   readonly status: number
+  /** Field-level errors from a 400 (validation) or 409 (duplicate id). */
+  readonly details: ApiFieldError[]
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, details: ApiFieldError[] = []) {
     super(message)
     this.name = 'ApiError'
     this.status = status
+    this.details = details
   }
 }
 
@@ -38,6 +47,41 @@ export function apiErrorForResponse(method: string, status: number): ApiError {
     return new ApiError(status, WRITE_FORBIDDEN_MESSAGE)
   }
   return new ApiError(status, `HTTP error! status: ${status}`)
+}
+
+/**
+ * Builds an ApiError from a non-OK response, preserving the server's message
+ * and any field-level details. A 403 on a write keeps the admin-key message.
+ */
+async function apiErrorFromResponse(method: string, response: Response): Promise<ApiError> {
+  if (response.status === 403 && method.toUpperCase() !== 'GET') {
+    return apiErrorForResponse(method, response.status)
+  }
+
+  let message = `HTTP error! status: ${response.status}`
+  let details: ApiFieldError[] = []
+
+  try {
+    const body = await response.json()
+    if (body && typeof body === 'object') {
+      if (typeof body.error === 'string' && body.error) {
+        message = body.error
+      }
+      if (Array.isArray(body.details)) {
+        details = body.details.filter(
+          (detail: unknown): detail is ApiFieldError =>
+            typeof detail === 'object' &&
+            detail !== null &&
+            typeof (detail as ApiFieldError).field === 'string' &&
+            typeof (detail as ApiFieldError).message === 'string'
+        )
+      }
+    }
+  } catch {
+    // Non-JSON error responses keep the status-based message.
+  }
+
+  return new ApiError(response.status, message, details)
 }
 
 function apiKeyHeaders(key: string | null): Record<string, string> {
@@ -133,6 +177,20 @@ export interface ProvidersResponse {
   count: number
 }
 
+export interface CreateProviderInput {
+  id: string
+  type: 'telegram' | 'email'
+  enabled?: boolean
+  config: Record<string, unknown>
+}
+
+export interface CreatedProvider {
+  id: string
+  type: string
+  enabled: boolean
+  config_checksum: string
+}
+
 export interface NotificationLogEntry {
   id: number
   provider_id: string
@@ -190,6 +248,24 @@ export async function fetchProviders(): Promise<Provider[]> {
     console.error('Failed to fetch providers:', error)
     throw error
   }
+}
+
+/**
+ * Creates a provider. The server validates the input, writes the config file
+ * atomically, and returns the checksum the watcher will apply.
+ * @throws ApiError with field details on validation failures or 409 duplicate
+ */
+export async function createProvider(input: CreateProviderInput): Promise<CreatedProvider> {
+  const response = await request('/api/v1/providers', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  })
+
+  if (!response.ok) {
+    throw await apiErrorFromResponse('POST', response)
+  }
+
+  return await response.json()
 }
 
 /**

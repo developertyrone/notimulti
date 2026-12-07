@@ -4,6 +4,7 @@ import {
   WRITE_FORBIDDEN_MESSAGE,
   apiErrorForResponse,
   checkServerReachable,
+  createProvider,
   fetchProviders,
   fetchProviderDetail,
   testProvider
@@ -211,6 +212,92 @@ describe('API Service', () => {
       const result = await fetchProviders()
 
       expect(result).toEqual([])
+    })
+  })
+
+  describe('createProvider', () => {
+    const input = {
+      id: 'ops-telegram',
+      type: 'telegram' as const,
+      enabled: true,
+      config: {
+        bot_token: '123456:token',
+        default_chat_id: '987654321'
+      }
+    }
+
+    it('posts the payload and returns the created summary', async () => {
+      ;(global.fetch as any).mockResolvedValueOnce({
+        ok: true,
+        status: 201,
+        json: async () => ({
+          id: 'ops-telegram',
+          type: 'telegram',
+          enabled: true,
+          config_checksum: 'checksum-1'
+        })
+      })
+
+      const result = await createProvider(input)
+
+      expect(result).toEqual({
+        id: 'ops-telegram',
+        type: 'telegram',
+        enabled: true,
+        config_checksum: 'checksum-1'
+      })
+      expect(global.fetch).toHaveBeenCalledWith(
+        `${baseUrl}/api/v1/providers`,
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify(input),
+          headers: { 'Content-Type': 'application/json' }
+        })
+      )
+    })
+
+    it('preserves field details from a validation failure', async () => {
+      ;(global.fetch as any).mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        json: async () => ({
+          error: 'validation failed',
+          details: [{ field: 'port', message: 'port must be between 1 and 65535' }]
+        })
+      })
+
+      await expect(createProvider(input)).rejects.toMatchObject({
+        status: 400,
+        message: 'validation failed',
+        details: [{ field: 'port', message: 'port must be between 1 and 65535' }]
+      })
+    })
+
+    it('preserves the duplicate-id field detail from a 409', async () => {
+      ;(global.fetch as any).mockResolvedValueOnce({
+        ok: false,
+        status: 409,
+        json: async () => ({
+          error: 'provider id already exists',
+          details: [{ field: 'id', message: 'provider id "ops-telegram" already exists' }]
+        })
+      })
+
+      await expect(createProvider(input)).rejects.toMatchObject({
+        status: 409,
+        details: [{ field: 'id', message: 'provider id "ops-telegram" already exists' }]
+      })
+    })
+
+    it('maps a 403 to the admin-key message', async () => {
+      ;(global.fetch as any).mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        json: async () => ({ error: 'admin key required' })
+      })
+
+      await expect(createProvider(input)).rejects.toThrow(WRITE_FORBIDDEN_MESSAGE)
+      expect(isAuthRequired.value).toBe(false)
     })
   })
 

@@ -18,9 +18,15 @@ import (
 // enforced on the /api/v1 group; a nil store or zero keys fails closed unless
 // authDisabled is true. queue receives persisted notification ids for delivery;
 // nil disables asynchronous delivery (used by persistence-focused tests).
-func SetupRouter(registry *providers.Registry, repo *storage.Repository, queue NotificationQueue, version string, keyStore APIKeyStore, authDisabled bool) *gin.Engine {
+// Options enable routes that need extra storage, such as the provider write API.
+func SetupRouter(registry *providers.Registry, repo *storage.Repository, queue NotificationQueue, version string, keyStore APIKeyStore, authDisabled bool, opts ...RouterOption) *gin.Engine {
 	// Set Gin to release mode for production
 	gin.SetMode(gin.ReleaseMode)
+
+	options := routerConfig{}
+	for _, opt := range opts {
+		opt(&options)
+	}
 
 	router := gin.New()
 
@@ -55,6 +61,9 @@ func SetupRouter(registry *providers.Registry, repo *storage.Repository, queue N
 		v1.GET("/providers", HandleGetProviders(registry))
 		v1.GET("/providers/:id", HandleGetProvider(registry))
 		v1.POST("/providers/:id/test", HandleTestProvider(registry, repo))
+		if options.providerWriter != nil {
+			v1.POST("/providers", RequireAdmin(), HandleCreateProvider(options.providerWriter))
+		}
 	}
 
 	return router
