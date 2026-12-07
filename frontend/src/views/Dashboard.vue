@@ -1,175 +1,224 @@
 <template>
-  <div class="container mx-auto px-4 py-10 space-y-8">
-    <!-- Hero / actions -->
-    <section class="relative overflow-hidden rounded-2xl bg-gradient-to-r from-slate-900 via-indigo-900 to-slate-800 text-white shadow-xl ring-1 ring-slate-900/10 dark:ring-slate-700/60">
-      <div class="absolute inset-0 opacity-30 bg-[radial-gradient(circle_at_20%_20%,rgba(255,255,255,0.18),transparent_35%),radial-gradient(circle_at_80%_0,rgba(255,255,255,0.12),transparent_30%)]"></div>
-      <div class="relative px-6 py-8 sm:px-8 sm:py-10">
-        <div class="flex flex-wrap items-start gap-6 justify-between">
-          <div class="max-w-2xl space-y-3">
-            <p class="text-sm uppercase tracking-[0.2em] text-indigo-200">Operations</p>
-            <h1 class="text-3xl sm:text-4xl font-semibold">Notification Server Dashboard</h1>
-            <p class="text-indigo-100 text-base sm:text-lg">
-              Monitor providers, trigger history views, and jump straight to your API docs.
-            </p>
-            <div class="flex flex-wrap gap-3 pt-2">
-              <router-link
-                to="/history"
-                class="inline-flex items-center gap-2 rounded-lg bg-white/10 px-4 py-2 text-sm font-medium text-white hover:bg-white/15 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-900 focus:ring-white"
-              >
-                <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
-                View History
-              </router-link>
-              <a
-                :href="apiDocsUrl"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="inline-flex items-center gap-2 rounded-lg bg-white text-slate-900 px-4 py-2 text-sm font-semibold shadow hover:-translate-y-0.5 transition transform duration-150"
-              >
-                <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12H9m12 0a9 9 0 11-18 0 9 9 0 0118 0z" />
-                </svg>
-                API Docs
-              </a>
-              <button
-                type="button"
-                @click="loadProviders"
-                class="inline-flex items-center gap-2 rounded-lg border border-white/30 px-4 py-2 text-sm font-medium text-white hover:bg-white/10 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-900 focus:ring-white"
-              >
-                <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9M20 20v-5h-.581m-15.357-2a8.003 8.003 0 0115.357 2" />
-                </svg>
-                Retry
-              </button>
+  <div class="mx-auto max-w-7xl space-y-6 px-4 py-8">
+    <div class="flex flex-wrap items-end justify-between gap-4">
+      <div>
+        <p class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-600 dark:text-indigo-400">
+          Operations
+        </p>
+        <h1 class="mt-1 text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+          Dashboard
+        </h1>
+        <p class="mt-1 max-w-2xl text-sm text-slate-600 dark:text-slate-400">
+          Provider status and delivery health at a glance.
+        </p>
+      </div>
+      <button
+        type="button"
+        class="inline-flex items-center gap-2 rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 focus:ring-offset-white dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:focus:ring-offset-slate-950"
+        @click="refresh"
+      >
+        <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9M20 20v-5h-.581m-15.357-2a8.003 8.003 0 0115.357 2" />
+        </svg>
+        Retry
+      </button>
+    </div>
+
+    <HealthStrip
+      :counts="healthCounts"
+      :loading="healthLoading"
+      :error="healthError"
+      :partial="healthPartial"
+    />
+
+    <section
+      v-if="allProvidersFailing"
+      role="alert"
+      aria-labelledby="all-error-heading"
+      class="rounded-xl border border-red-200 bg-red-50 p-5 dark:border-red-500/30 dark:bg-red-500/10"
+    >
+      <div class="flex items-start gap-3">
+        <svg class="mt-0.5 h-5 w-5 flex-shrink-0 text-red-600 dark:text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+        </svg>
+        <div>
+          <h2 id="all-error-heading" class="text-sm font-semibold text-red-900 dark:text-red-200">
+            All providers are failing
+          </h2>
+          <p class="mt-1 text-sm text-red-700 dark:text-red-300">
+            Every enabled provider reported an error on its last status check.
+          </p>
+          <ul class="mt-2 space-y-1 text-sm text-red-800 dark:text-red-200">
+            <li v-for="provider in failingProviders" :key="provider.id">
+              <span class="font-mono font-semibold">{{ provider.id }}</span>
+              <span v-if="provider.error_message">— {{ provider.error_message }}</span>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section
+      aria-labelledby="providers-heading"
+      class="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900"
+    >
+      <div class="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+        <h2 id="providers-heading" class="text-sm font-semibold text-slate-900 dark:text-slate-100">
+          Providers
+        </h2>
+        <p v-if="!loading && !error" class="text-xs text-slate-500 dark:text-slate-400">
+          {{ providerCount }} configured
+        </p>
+      </div>
+
+      <div v-if="loading" class="p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+        <div class="mb-3 inline-block h-10 w-10 animate-spin rounded-full border-b-2 border-indigo-600"></div>
+        <p>Loading providers…</p>
+      </div>
+
+      <div v-else-if="error" class="p-5">
+        <div class="rounded-lg border border-red-200 bg-red-50 p-4 dark:border-red-500/30 dark:bg-red-500/10">
+          <div class="flex items-center gap-3">
+            <svg class="h-5 w-5 flex-shrink-0 text-red-600 dark:text-red-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            <div class="flex-1">
+              <h3 class="text-sm font-semibold text-red-900 dark:text-red-200">Failed to load providers</h3>
+              <p class="mt-1 text-sm text-red-700 dark:text-red-300">{{ error }}</p>
             </div>
-          </div>
-          <div class="flex flex-col gap-3 text-sm text-indigo-100">
-            <div class="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1">
-              <span class="h-2 w-2 rounded-full bg-emerald-400 animate-pulse"></span>
-              Auto-refresh every 30s
-            </div>
-            <div class="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1">
-              <span class="text-xs uppercase tracking-wide text-indigo-200">Last refreshed</span>
-              <span class="font-semibold">{{ lastRefreshedDisplay }}</span>
-            </div>
+            <button
+              type="button"
+              class="rounded-md bg-red-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-red-700"
+              @click="refresh"
+            >
+              Retry
+            </button>
           </div>
         </div>
       </div>
 
-      <div class="relative px-6 pb-6 sm:px-8">
-        <div class="grid gap-4 sm:grid-cols-2 -mt-6">
-          <div class="rounded-xl bg-white/90 backdrop-blur text-slate-900 p-4 shadow dark:bg-slate-900/85 dark:text-slate-100 dark:ring-1 dark:ring-slate-700">
-            <p class="text-sm text-slate-500 dark:text-slate-400">Providers</p>
-            <p class="text-2xl font-semibold">{{ providerCount }}</p>
-          </div>
-          <div class="rounded-xl bg-white/90 backdrop-blur text-slate-900 p-4 shadow dark:bg-slate-900/85 dark:text-slate-100 dark:ring-1 dark:ring-slate-700">
-            <p class="text-sm text-slate-500 dark:text-slate-400">Status</p>
-            <p class="text-base font-medium text-emerald-600 dark:text-emerald-400">Live</p>
-          </div>
-        </div>
+      <div v-else-if="providers.length === 0" class="p-10 text-center">
+        <svg class="mx-auto h-14 w-14 text-slate-400 dark:text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
+        </svg>
+        <h3 class="mt-3 text-lg font-semibold text-slate-900 dark:text-slate-100">
+          No providers configured
+        </h3>
+        <p class="mx-auto mt-1 max-w-md text-sm text-slate-600 dark:text-slate-400">
+          Add a Telegram or email provider to start delivering notifications.
+        </p>
+        <router-link
+          to="/settings?new=1"
+          class="mt-4 inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-2 focus:ring-offset-white dark:bg-indigo-500 dark:hover:bg-indigo-400 dark:focus:ring-offset-slate-900"
+        >
+          <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
+          </svg>
+          Add your first provider
+        </router-link>
+      </div>
 
-        <div class="mt-6 rounded-2xl bg-white/90 backdrop-blur text-slate-900 p-4 sm:p-6 shadow dark:bg-slate-900/85 dark:text-slate-100 dark:ring-1 dark:ring-slate-700">
-          <!-- Loading state -->
-          <div v-if="loading" class="flex items-center justify-center py-12">
-            <div class="text-center">
-              <div class="inline-block animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600 mb-4"></div>
-              <p class="text-gray-600 dark:text-slate-400">Loading providers...</p>
-            </div>
-          </div>
+      <div v-else class="divide-y divide-slate-200 dark:divide-slate-800">
+        <ProviderCard
+          v-for="provider in providers"
+          :key="provider.id"
+          :provider="provider"
+        />
+      </div>
 
-          <!-- Error state -->
-          <div v-else-if="error" class="bg-red-50 border border-red-200 rounded-lg p-4 dark:border-red-500/30 dark:bg-red-500/10">
-            <div class="flex items-center gap-3">
-              <svg class="h-5 w-5 text-red-600 dark:text-red-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-              <div class="flex-1">
-                <h3 class="text-sm font-semibold text-red-900 dark:text-red-200">Failed to load providers</h3>
-                <p class="text-sm text-red-700 mt-1 dark:text-red-300">{{ error }}</p>
-              </div>
-              <button
-                @click="loadProviders"
-                class="px-3 py-1.5 bg-red-600 text-white rounded-md hover:bg-red-700 transition-colors text-sm"
-              >
-                Retry
-              </button>
-            </div>
-          </div>
-
-          <!-- Empty state -->
-          <div v-else-if="providers.length === 0" class="bg-gray-50 border border-gray-200 rounded-lg p-8 text-center dark:border-slate-700 dark:bg-slate-800/50">
-            <svg class="h-16 w-16 text-gray-400 mx-auto mb-4 dark:text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
-            </svg>
-            <h3 class="text-lg font-semibold text-gray-900 mb-2 dark:text-slate-100">No providers configured</h3>
-            <p class="text-gray-600 dark:text-slate-400">Add provider configuration files to the CONFIG_DIR to get started.</p>
-          </div>
-
-          <!-- Provider grid -->
-          <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
-            <ProviderCard
-              v-for="provider in providers"
-              :key="provider.id"
-              :provider="provider"
-            />
-          </div>
-
-          <!-- Last updated footer -->
-          <div v-if="!loading && !error" class="mt-6 text-center text-sm text-gray-500 dark:text-slate-400">
-            Last refreshed: {{ lastRefreshed }}
-            <span class="mx-2">•</span>
-            Auto-refresh every 30 seconds
-          </div>
-        </div>
+      <div
+        v-if="!loading && !error"
+        class="border-t border-slate-200 px-5 py-3 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400"
+      >
+        Last refreshed: {{ lastRefreshed }}
+        <span class="mx-1.5" aria-hidden="true">·</span>
+        Auto-refresh every 30 seconds
       </div>
     </section>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, computed } from 'vue'
-import { fetchProviders, type Provider } from '../services/api'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import HealthStrip from '../components/HealthStrip.vue'
 import ProviderCard from '../components/ProviderCard.vue'
+import { fetchProviders, getNotificationHistory, type Provider } from '../services/api'
+import {
+  aggregateDeliveryHealth,
+  emptyDeliveryHealth,
+  type DeliveryHealthCounts,
+} from '../services/health'
+
+const HEALTH_WINDOW_MS = 24 * 60 * 60 * 1000
 
 const providers = ref<Provider[]>([])
 const loading = ref(true)
 const error = ref<string | null>(null)
 const lastRefreshed = ref<string>('')
+
+const healthCounts = ref<DeliveryHealthCounts>(emptyDeliveryHealth())
+const healthLoading = ref(true)
+const healthError = ref<string | null>(null)
+const healthPartial = ref(false)
+
 let refreshInterval: number | null = null
 
 const providerCount = computed(() => providers.value.length)
-const lastRefreshedDisplay = computed(() => lastRefreshed.value || '—')
 
-// URL for API documentation; override via VITE_API_DOCS_URL
-const apiDocsUrl = import.meta.env.VITE_API_DOCS_URL || `${window.location.origin}/api/v1/docs`
+const failingProviders = computed(() =>
+  providers.value.filter((provider) => provider.status.toLowerCase() === 'error')
+)
 
-async function loadProviders() {
+const allProvidersFailing = computed(
+  () => providers.value.length > 0 && failingProviders.value.length === providers.value.length
+)
+
+async function loadProviders(): Promise<void> {
   try {
-    loading.value = true
     error.value = null
     providers.value = await fetchProviders()
     lastRefreshed.value = new Date().toLocaleTimeString()
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'Unknown error occurred'
-    console.error('Failed to load providers:', err)
   } finally {
     loading.value = false
   }
 }
 
-onMounted(() => {
-  // Initial load
-  loadProviders()
+/**
+ * The history filter is compared against SQLite's DATETIME text
+ * (`YYYY-MM-DD HH:MM:SS`), not RFC 3339, so send the matching shape.
+ */
+function sqliteTimestamp(date: Date): string {
+  return date.toISOString().slice(0, 19).replace('T', ' ')
+}
 
-  // Set up auto-refresh every 30 seconds
-  refreshInterval = window.setInterval(() => {
-    loadProviders()
-  }, 30000)
+async function loadHealth(): Promise<void> {
+  try {
+    healthError.value = null
+    const since = sqliteTimestamp(new Date(Date.now() - HEALTH_WINDOW_MS))
+    const response = await getNotificationHistory({ date_from: since, page_size: 100 })
+    healthCounts.value = aggregateDeliveryHealth(response.notifications ?? [])
+    healthPartial.value = response.pagination?.has_more === true
+  } catch (err) {
+    healthError.value = err instanceof Error ? err.message : 'Unknown error occurred'
+  } finally {
+    healthLoading.value = false
+  }
+}
+
+function refresh(): void {
+  void loadProviders()
+  void loadHealth()
+}
+
+onMounted(() => {
+  refresh()
+
+  refreshInterval = window.setInterval(refresh, 30000)
 })
 
 onUnmounted(() => {
-  // Clean up interval on component unmount
   if (refreshInterval !== null) {
     clearInterval(refreshInterval)
   }

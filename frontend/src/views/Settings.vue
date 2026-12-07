@@ -103,10 +103,22 @@
             <tr
               v-for="provider in providers"
               :key="provider.id"
-              class="transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50"
+              :aria-current="provider.id === selectedProviderId ? 'true' : undefined"
+              class="transition-colors"
+              :class="
+                provider.id === selectedProviderId
+                  ? 'bg-indigo-50 ring-1 ring-inset ring-indigo-400 dark:bg-indigo-500/10 dark:ring-indigo-500/40'
+                  : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+              "
             >
               <td class="whitespace-nowrap px-6 py-4 text-sm font-medium text-slate-900 dark:text-slate-100">
                 {{ provider.id }}
+                <span
+                  v-if="provider.id === selectedProviderId"
+                  class="ml-2 inline-flex items-center rounded-full bg-indigo-100 px-2 py-0.5 text-xs font-semibold text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-200"
+                >
+                  Selected
+                </span>
               </td>
               <td class="whitespace-nowrap px-6 py-4 text-sm capitalize text-slate-600 dark:text-slate-400">
                 {{ provider.type }}
@@ -126,13 +138,22 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import StatusBadge from '../components/StatusBadge.vue'
 import { fetchProviders, type Provider } from '../services/api'
 
 const providers = ref<Provider[]>([])
 const loading = ref(true)
 const error = ref<string | null>(null)
+
+// The dashboard's Edit action deep-links here with ?provider=<id>, so the row
+// the operator came for is highlighted as soon as the table renders.
+const route = useRoute()
+const selectedProviderId = computed(() => {
+  const value = route?.query?.provider
+  return typeof value === 'string' ? value : ''
+})
 
 async function loadProviders(): Promise<void> {
   loading.value = true
