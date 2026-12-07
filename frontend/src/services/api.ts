@@ -139,19 +139,20 @@ export interface NotificationLogEntry {
   provider_type: string
   recipient: string
   message: string
-  subject?: string
+  subject?: string | null
   metadata?: any
   priority: string
   status: string
-  error_message?: string
+  error_message?: string | null
   attempts: number
   created_at: string
-  delivered_at?: string
+  delivered_at?: string | null
   is_test: boolean
 }
 
 export interface NotificationHistoryResponse {
-  notifications: NotificationLogEntry[]
+  /** The API serialises an empty slice as null; callers must treat it as []. */
+  notifications: NotificationLogEntry[] | null
   pagination: {
     page_size: number
     has_more: boolean
