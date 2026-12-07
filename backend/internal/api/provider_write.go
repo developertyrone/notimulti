@@ -16,6 +16,7 @@ type ProviderConfigWriter interface {
 	Create(*config.ProviderConfig) (*config.ProviderConfig, error)
 	Update(*config.ProviderUpdate) (*config.ProviderConfig, error)
 	SetEnabled(string, bool) (*config.ProviderConfig, error)
+	Delete(string) error
 }
 
 // ProviderConfigReader reads provider configs from disk for the editable
@@ -250,6 +251,26 @@ func HandleSetProviderEnabled(writer ProviderConfigWriter) gin.HandlerFunc {
 		)
 
 		c.JSON(http.StatusOK, providerMutationResponse(updated))
+	}
+}
+
+// HandleDeleteProvider handles DELETE /api/v1/providers/:id. Deletion is a
+// config file removal: notification history is retained, and the watcher is
+// what unregisters the provider. An unknown id is a 404 and changes nothing.
+func HandleDeleteProvider(writer ProviderConfigWriter) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id := c.Param("id")
+
+		if err := writer.Delete(id); err != nil {
+			respondProviderWriteError(c, "delete", id, err)
+			return
+		}
+
+		logging.LogWithContext(c.Request.Context()).Info("Provider deleted",
+			"provider_id", id,
+		)
+
+		c.Status(http.StatusNoContent)
 	}
 }
 

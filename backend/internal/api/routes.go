@@ -75,6 +75,7 @@ func SetupRouter(registry *providers.Registry, repo *storage.Repository, queue N
 			v1.POST("/providers", RequireAdmin(), HandleCreateProvider(options.providerWriter))
 			v1.PUT("/providers/:id", RequireAdmin(), HandleUpdateProvider(options.providerWriter))
 			v1.PATCH("/providers/:id", RequireAdmin(), HandleSetProviderEnabled(options.providerWriter))
+			v1.DELETE("/providers/:id", RequireAdmin(), HandleDeleteProvider(options.providerWriter))
 		}
 	}
 

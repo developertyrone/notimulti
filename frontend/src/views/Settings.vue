@@ -116,6 +116,9 @@
                 Status
               </th>
               <th scope="col" class="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Last test
+              </th>
+              <th scope="col" class="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 Last checked
               </th>
               <th scope="col" class="px-6 py-3 text-right text-xs font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -161,11 +164,35 @@
               <td class="whitespace-nowrap px-6 py-4">
                 <StatusBadge :status="provider.status" />
               </td>
+              <td class="px-6 py-4 text-sm text-slate-500 dark:text-slate-400">
+                <span v-if="lastTestStatus(provider)" :class="lastTestClass(provider)">
+                  {{ lastTestLabel(provider) }}
+                </span>
+                <p v-if="lastTestAt(provider)" class="text-xs text-slate-500 dark:text-slate-400">
+                  {{ formatDate(lastTestAt(provider)) }}
+                </p>
+                <p
+                  v-if="lastTestError(provider)"
+                  class="mt-1 max-w-xs whitespace-normal break-words text-xs text-red-600 dark:text-red-400"
+                >
+                  {{ lastTestError(provider) }}
+                </p>
+                <span v-if="!lastTestStatus(provider)">Never tested</span>
+              </td>
               <td class="whitespace-nowrap px-6 py-4 text-sm text-slate-500 dark:text-slate-400">
                 {{ formatDate(provider.last_updated) }}
               </td>
               <td class="whitespace-nowrap px-6 py-4 text-right text-sm">
                 <div class="inline-flex items-center gap-2">
+                  <button
+                    type="button"
+                    :disabled="isOffline || testingId !== null"
+                    :title="isOffline ? 'Server unreachable — actions are disabled' : undefined"
+                    class="rounded-lg border border-indigo-300 px-3 py-1.5 text-sm font-medium text-indigo-700 transition-colors hover:bg-indigo-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-indigo-500/40 dark:text-indigo-300 dark:hover:bg-indigo-500/10"
+                    @click="runTest(provider)"
+                  >
+                    {{ testingId === provider.id ? 'Testing…' : 'Test' }}
+                  </button>
                   <button
                     type="button"
                     :disabled="isOffline || togglingId === provider.id"
@@ -183,6 +210,15 @@
                     @click="openEditor(provider.id)"
                   >
                     Edit
+                  </button>
+                  <button
+                    type="button"
+                    :disabled="isOffline || deleting"
+                    :title="isOffline ? 'Server unreachable — writes are disabled' : undefined"
+                    class="rounded-lg border border-red-300 px-3 py-1.5 text-sm font-medium text-red-700 transition-colors hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-red-500/40 dark:text-red-300 dark:hover:bg-red-500/10"
+                    @click="requestDelete(provider)"
+                  >
+                    Delete
                   </button>
                 </div>
               </td>
@@ -207,22 +243,34 @@
       @save-failed="timeline = null"
       @updated="handleUpdated"
     />
+    <DeleteProviderDialog
+      v-if="deleteTarget"
+      :provider-id="deleteTarget.id"
+      :deleting="deleting"
+      :error="deleteError"
+      @cancel="cancelDelete"
+      @confirm="confirmDelete"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import DeleteProviderDialog from '../components/DeleteProviderDialog.vue'
 import ProviderCreateDrawer from '../components/ProviderCreateDrawer.vue'
 import ProviderEditDrawer from '../components/ProviderEditDrawer.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import {
+  deleteProvider,
   fetchProviderDetail,
   fetchProviders,
   setProviderEnabled,
+  testProvider,
   type CreatedProvider,
   type Provider,
   type ProviderDetail,
+  type ProviderTestResult,
 } from '../services/api'
 import { isOffline } from '../services/connection'
 
@@ -245,6 +293,11 @@ const error = ref<string | null>(null)
 const showCreate = ref(false)
 const editingProvider = ref<ProviderDetail | null>(null)
 const togglingId = ref<string | null>(null)
+const testingId = ref<string | null>(null)
+const testResults = ref<Record<string, ProviderTestResult>>({})
+const deleteTarget = ref<Provider | null>(null)
+const deleting = ref(false)
+const deleteError = ref<string | null>(null)
 const notice = ref<string | null>(null)
 const timeline = ref<SaveTimeline | null>(null)
 
@@ -317,6 +370,144 @@ function formatDate(value: string): string {
   if (!value) return '—'
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
+}
+
+interface RowTestState {
+  status: string
+  at: string
+  error?: string
+}
+
+/**
+ * The last test shown for a row is the one just run if this page triggered it;
+ * otherwise it is the result the server persisted for the provider. A failed
+ * test carries the provider's actual error text, not a generic message.
+ */
+function lastTestState(provider: Provider): RowTestState | null {
+  const live = testResults.value[provider.id]
+  if (live) {
+    return {
+      status: live.result,
+      at: live.tested_at,
+      error: live.result === 'failed' ? live.error_details : undefined,
+    }
+  }
+
+  if (!provider.last_test_at && !provider.last_test_status) return null
+
+  return {
+    status: provider.last_test_status ?? 'unknown',
+    at: provider.last_test_at ?? '',
+    error: provider.last_test_status === 'failed' ? provider.error_message : undefined,
+  }
+}
+
+function lastTestStatus(provider: Provider): string {
+  return lastTestState(provider)?.status ?? ''
+}
+
+function lastTestAt(provider: Provider): string {
+  return lastTestState(provider)?.at ?? ''
+}
+
+function lastTestError(provider: Provider): string {
+  return lastTestState(provider)?.error ?? ''
+}
+
+function lastTestLabel(provider: Provider): string {
+  const status = lastTestStatus(provider)
+  if (!status) return ''
+  return status.charAt(0).toUpperCase() + status.slice(1)
+}
+
+function lastTestClass(provider: Provider): string {
+  if (lastTestStatus(provider) === 'success') {
+    return 'font-medium text-green-700 dark:text-emerald-400'
+  }
+  if (lastTestStatus(provider) === 'failed') {
+    return 'font-medium text-red-600 dark:text-red-400'
+  }
+  return 'text-slate-600 dark:text-slate-400'
+}
+
+async function runTest(provider: Provider): Promise<void> {
+  if (isOffline.value || testingId.value) return
+
+  testingId.value = provider.id
+  notice.value = null
+
+  try {
+    const result = await testProvider(provider.id)
+    testResults.value = { ...testResults.value, [provider.id]: result }
+    // Reflect the persisted result on the row immediately; the next list read
+    // returns the same values from the registry cache.
+    provider.last_test_at = result.tested_at
+    provider.last_test_status = result.result
+  } catch (err) {
+    notice.value = err instanceof Error ? err.message : `Could not test provider "${provider.id}".`
+  } finally {
+    testingId.value = null
+  }
+}
+
+function requestDelete(provider: Provider): void {
+  if (isOffline.value) return
+
+  deleteError.value = null
+  deleteTarget.value = provider
+}
+
+function cancelDelete(): void {
+  if (deleting.value) return
+  deleteTarget.value = null
+}
+
+/**
+ * Deletion is applied by the watcher observing the file removal, like every
+ * other mutation. Poll until the list reflects that before claiming success.
+ */
+async function waitForProviderRemoval(id: string): Promise<boolean> {
+  const deadline = Date.now() + APPLY_POLL_TIMEOUT_MS
+
+  while (Date.now() < deadline) {
+    try {
+      const list = await fetchProviders()
+      providers.value = list
+      if (!list.some((provider) => provider.id === id)) {
+        return true
+      }
+    } catch {
+      // Keep polling; a transient read failure must not claim the delete failed.
+    }
+    await new Promise((resolve) => setTimeout(resolve, APPLY_POLL_INTERVAL_MS))
+  }
+
+  return false
+}
+
+async function confirmDelete(): Promise<void> {
+  if (!deleteTarget.value || deleting.value) return
+
+  const id = deleteTarget.value.id
+  deleting.value = true
+  deleteError.value = null
+  notice.value = null
+
+  try {
+    await deleteProvider(id)
+    deleteTarget.value = null
+    delete testResults.value[id]
+
+    const removed = await waitForProviderRemoval(id)
+    notice.value = removed
+      ? `Provider "${id}" deleted. Its notification history is kept.`
+      : `Provider "${id}" file was deleted, but the server did not confirm the removal within 10 seconds.`
+  } catch (err) {
+    // The dialog stays open so the operator sees why the delete was refused.
+    deleteError.value = err instanceof Error ? err.message : `Could not delete provider "${id}".`
+  } finally {
+    deleting.value = false
+  }
 }
 
 interface ApplyOutcome {

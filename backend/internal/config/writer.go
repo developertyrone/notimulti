@@ -211,6 +211,32 @@ func (w *Writer) SetEnabled(id string, enabled bool) (*ProviderConfig, error) {
 	return w.Update(&ProviderUpdate{ID: id, Enabled: &enabled})
 }
 
+// Delete removes the provider's config file. Notification history lives in the
+// database and is deliberately untouched: it is an audit trail, not part of
+// the provider's definition. The watcher observes the removal and unregisters
+// the provider, just as it applies a write.
+func (w *Writer) Delete(id string) error {
+	if err := ValidateExistingProviderID(id); err != nil {
+		return err
+	}
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	path := filepath.Join(w.configDir, id+".json")
+	if err := os.Remove(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w: %s", ErrProviderNotFound, id)
+		}
+		return fmt.Errorf("delete provider %s: %w", id, classifyWriteError(err))
+	}
+
+	// The removal is atomic at the filesystem level; syncing the directory makes
+	// it durable across a crash where the filesystem supports it.
+	syncDirectory(w.configDir)
+	return nil
+}
+
 // writeLocked validates, atomically replaces the provider file, and returns
 // the config as reloaded through the watcher's own loader. Callers hold w.mu.
 func (w *Writer) writeLocked(provider *ProviderConfig) (*ProviderConfig, error) {
