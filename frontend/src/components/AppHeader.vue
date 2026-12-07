@@ -2,10 +2,12 @@
   <header
     class="sticky top-0 z-40 border-b border-slate-200 bg-white/90 backdrop-blur dark:border-slate-800 dark:bg-slate-950/90"
   >
-    <div class="mx-auto flex max-w-7xl items-center gap-4 px-4 py-3 sm:gap-6">
+    <div
+      class="mx-auto flex max-w-7xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 sm:flex-nowrap sm:gap-6"
+    >
       <router-link
         to="/"
-        class="flex items-center gap-2 text-sm font-semibold tracking-tight text-slate-900 dark:text-slate-100"
+        class="flex flex-shrink-0 items-center gap-2 text-sm font-semibold tracking-tight text-slate-900 dark:text-slate-100"
       >
         <span
           class="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-sm"
@@ -23,31 +25,34 @@
         notimulti
       </router-link>
 
-      <nav class="flex items-center gap-1 text-sm font-medium" aria-label="Primary">
+      <nav
+        class="order-3 flex w-full items-center gap-1 overflow-x-auto text-sm font-medium sm:order-none sm:w-auto sm:overflow-visible"
+        aria-label="Primary"
+      >
         <router-link
           to="/"
           exact-active-class="bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-white"
-          class="rounded-lg px-3 py-1.5 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+          class="flex-shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
         >
           Dashboard
         </router-link>
         <router-link
           to="/history"
           active-class="bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-white"
-          class="rounded-lg px-3 py-1.5 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+          class="flex-shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
         >
           History
         </router-link>
         <router-link
           to="/settings"
           active-class="bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-white"
-          class="rounded-lg px-3 py-1.5 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
+          class="flex-shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white"
         >
           Settings
         </router-link>
       </nav>
 
-      <div class="ml-auto flex items-center gap-2">
+      <div class="ml-auto flex flex-shrink-0 items-center gap-2">
         <span
           class="h-2 w-2 rounded-full"
           :class="isOffline ? 'bg-red-500' : 'bg-emerald-500'"

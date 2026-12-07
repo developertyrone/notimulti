@@ -70,6 +70,17 @@ describe('History view', () => {
     expect(drawer.get('[data-testid="delivered-at"]').text()).toBe('not delivered')
   })
 
+  it('opens the detail drawer from a mobile card', async () => {
+    const wrapper = await mountHistoryView()
+
+    await wrapper.get('[data-testid="notification-card"]').trigger('click')
+
+    const drawer = wrapper.get('[role="dialog"]')
+    expect(drawer.text()).toContain('email-ops')
+    expect(drawer.text()).toContain('disk almost full')
+    expect(drawer.text()).toContain('smtp timeout')
+  })
+
   it('closes the drawer and clears the selection', async () => {
     const wrapper = await mountHistoryView()
 

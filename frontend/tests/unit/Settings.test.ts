@@ -132,6 +132,123 @@ describe('Settings', () => {
     expect(buttonLabels).toContain('Delete')
   })
 
+  it('renders every provider as a stacked mobile card with all fields and actions', async () => {
+    vi.mocked(fetchProviders).mockResolvedValue([
+      {
+        ...telegramProvider,
+        last_test_at: '2026-12-07T11:30:00Z',
+        last_test_status: 'success'
+      },
+      {
+        id: 'ops-email',
+        type: 'email',
+        status: 'disabled',
+        last_updated: '2026-12-07T10:05:00Z',
+        enabled: false
+      }
+    ])
+
+    const wrapper = await mountSettings()
+    await flushPromises()
+
+    const cards = wrapper.findAll('[data-testid="provider-card"]')
+    expect(cards).toHaveLength(2)
+
+    expect(cards[0].text()).toContain('ops-telegram')
+    expect(cards[0].text()).toContain('telegram')
+    expect(cards[0].text()).toContain('Enabled')
+    expect(cards[0].text()).toContain('Active')
+    expect(cards[0].text()).toContain('Success')
+    expect(cards[0].text()).toContain(new Date('2026-12-07T11:30:00Z').toLocaleString())
+    expect(cards[0].text()).toContain(new Date('2026-12-07T10:00:00Z').toLocaleString())
+    expect(cards[0].findAll('button').map((button) => button.text())).toEqual([
+      'Test',
+      'Disable',
+      'Edit',
+      'Delete'
+    ])
+
+    expect(cards[1].text()).toContain('ops-email')
+    expect(cards[1].text()).toContain('email')
+    expect(cards[1].text()).toContain('Disabled')
+    expect(cards[1].findAll('button').map((button) => button.text())).toEqual([
+      'Test',
+      'Enable',
+      'Edit',
+      'Delete'
+    ])
+  })
+
+  it('runs a test from a mobile card and reflects the result in that card', async () => {
+    vi.mocked(fetchProviders).mockResolvedValue([telegramProvider])
+    vi.mocked(testProvider).mockResolvedValue({
+      result: 'success',
+      message: 'Test notification sent successfully',
+      tested_at: '2026-12-07T12:00:00Z'
+    })
+
+    const wrapper = await mountSettings()
+    await flushPromises()
+
+    const card = wrapper.get('[data-testid="provider-card"]')
+    await card.findAll('button').find((button) => button.text() === 'Test')!.trigger('click')
+    await flushPromises()
+
+    expect(testProvider).toHaveBeenCalledWith('ops-telegram')
+    expect(card.text()).toContain('Success')
+    expect(card.text()).toContain(new Date('2026-12-07T12:00:00Z').toLocaleString())
+  })
+
+  it('opens the edit drawer from a mobile card', async () => {
+    vi.mocked(fetchProviders).mockResolvedValue([
+      telegramProvider,
+      {
+        id: 'ops-email',
+        type: 'email',
+        status: 'active',
+        last_updated: '2026-12-07T10:05:00Z',
+        enabled: true
+      }
+    ])
+    vi.mocked(fetchProviderDetail).mockResolvedValue({
+      ...telegramDetail,
+      id: 'ops-email',
+      type: 'email'
+    })
+
+    const wrapper = await mountSettings()
+    await flushPromises()
+
+    const card = wrapper.findAll('[data-testid="provider-card"]')[1]
+    await card.findAll('button').find((button) => button.text() === 'Edit')!.trigger('click')
+    await flushPromises()
+
+    expect(fetchProviderDetail).toHaveBeenCalledWith('ops-email')
+    expect(wrapper.findComponent(ProviderEditDrawer).exists()).toBe(true)
+  })
+
+  it('keeps the desktop table presentation with all providers', async () => {
+    vi.mocked(fetchProviders).mockResolvedValue([
+      telegramProvider,
+      {
+        id: 'ops-email',
+        type: 'email',
+        status: 'disabled',
+        last_updated: '2026-12-07T10:05:00Z',
+        enabled: false
+      }
+    ])
+
+    const wrapper = await mountSettings()
+    await flushPromises()
+
+    const table = wrapper.get('[data-testid="provider-table"]')
+    expect(table.findAll('thead th')).toHaveLength(7)
+    expect(table.findAll('tbody tr')).toHaveLength(2)
+    expect(table.text()).toContain('ops-telegram')
+    expect(table.text()).toContain('ops-email')
+  })
+
   it('shows the persisted last test result, time and error on the row', async () => {
     vi.mocked(fetchProviders).mockResolvedValue([
       {

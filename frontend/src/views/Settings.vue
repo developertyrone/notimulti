@@ -99,8 +99,127 @@
         </p>
       </div>
 
-      <div v-else class="overflow-x-auto">
-        <table class="min-w-full divide-y divide-slate-200 dark:divide-slate-800">
+      <div v-else>
+        <ul
+          class="divide-y divide-slate-200 dark:divide-slate-800 sm:hidden"
+          data-testid="provider-cards"
+        >
+          <li
+            v-for="provider in providers"
+            :key="provider.id"
+            data-testid="provider-card"
+            :aria-current="provider.id === selectedProviderId ? 'true' : undefined"
+            class="p-4 transition-colors"
+            :class="
+              provider.id === selectedProviderId
+                ? 'bg-indigo-50 ring-1 ring-inset ring-indigo-400 dark:bg-indigo-500/10 dark:ring-indigo-500/40'
+                : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+            "
+          >
+            <div class="flex items-start justify-between gap-3">
+              <div class="min-w-0">
+                <p class="break-words text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {{ provider.id }}
+                  <span
+                    v-if="provider.id === selectedProviderId"
+                    class="ml-2 inline-flex items-center rounded-full bg-indigo-100 px-2 py-0.5 text-xs font-semibold text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-200"
+                  >
+                    Selected
+                  </span>
+                </p>
+                <p
+                  class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600 dark:text-slate-400"
+                >
+                  <span class="capitalize">{{ provider.type }}</span>
+                  <span aria-hidden="true">·</span>
+                  <span
+                    :class="
+                      provider.enabled === false
+                        ? 'text-slate-500 dark:text-slate-400'
+                        : 'font-medium text-green-700 dark:text-emerald-400'
+                    "
+                  >
+                    {{ provider.enabled === false ? 'Disabled' : 'Enabled' }}
+                  </span>
+                </p>
+              </div>
+              <StatusBadge :status="provider.status" class="flex-shrink-0" />
+            </div>
+
+            <dl class="mt-3 grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <dt class="font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  Last test
+                </dt>
+                <dd class="mt-1 break-words text-slate-600 dark:text-slate-400">
+                  <span v-if="lastTestStatus(provider)" :class="lastTestClass(provider)">
+                    {{ lastTestLabel(provider) }}
+                  </span>
+                  <p v-if="lastTestAt(provider)" class="text-slate-500 dark:text-slate-400">
+                    {{ formatDate(lastTestAt(provider)) }}
+                  </p>
+                  <p
+                    v-if="lastTestError(provider)"
+                    class="mt-1 break-words text-red-600 dark:text-red-400"
+                  >
+                    {{ lastTestError(provider) }}
+                  </p>
+                  <span v-if="!lastTestStatus(provider)">Never tested</span>
+                </dd>
+              </div>
+              <div>
+                <dt class="font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  Last checked
+                </dt>
+                <dd class="mt-1 break-words text-slate-600 dark:text-slate-400">
+                  {{ formatDate(provider.last_updated) }}
+                </dd>
+              </div>
+            </dl>
+
+            <div class="mt-4 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                :disabled="isOffline || testingId !== null"
+                :title="isOffline ? 'Server unreachable — actions are disabled' : undefined"
+                class="rounded-lg border border-indigo-300 px-3 py-1.5 text-sm font-medium text-indigo-700 transition-colors hover:bg-indigo-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-indigo-500/40 dark:text-indigo-300 dark:hover:bg-indigo-500/10"
+                @click="runTest(provider)"
+              >
+                {{ testingId === provider.id ? 'Testing…' : 'Test' }}
+              </button>
+              <button
+                type="button"
+                :disabled="isOffline || togglingId === provider.id"
+                :title="isOffline ? 'Server unreachable — writes are disabled' : undefined"
+                class="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                @click="toggleProvider(provider)"
+              >
+                {{ provider.enabled === false ? 'Enable' : 'Disable' }}
+              </button>
+              <button
+                type="button"
+                :disabled="isOffline"
+                :title="isOffline ? 'Server unreachable — writes are disabled' : undefined"
+                class="rounded-lg border border-indigo-300 px-3 py-1.5 text-sm font-medium text-indigo-700 transition-colors hover:bg-indigo-50 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-indigo-500/40 dark:text-indigo-300 dark:hover:bg-indigo-500/10"
+                @click="openEditor(provider.id)"
+              >
+                Edit
+              </button>
+              <button
+                type="button"
+                :disabled="isOffline || deleting"
+                :title="isOffline ? 'Server unreachable — writes are disabled' : undefined"
+                class="rounded-lg border border-red-300 px-3 py-1.5 text-sm font-medium text-red-700 transition-colors hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-red-500/40 dark:text-red-300 dark:hover:bg-red-500/10"
+                @click="requestDelete(provider)"
+              >
+                Delete
+              </button>
+            </div>
+          </li>
+        </ul>
+
+        <div class="hidden overflow-x-auto sm:block" data-testid="provider-table">
+          <table class="min-w-full divide-y divide-slate-200 dark:divide-slate-800">
           <thead class="bg-slate-50 dark:bg-slate-950/50">
             <tr>
               <th scope="col" class="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -224,7 +343,8 @@
               </td>
             </tr>
           </tbody>
-        </table>
+          </table>
+        </div>
       </div>
     </section>
 
