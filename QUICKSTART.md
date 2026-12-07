@@ -104,6 +104,11 @@ file is missing or has no enabled keys, gated endpoints return `503` while
 health and readiness stay available. For a throwaway local run you can set
 `AUTH_DISABLED=true` instead, but never use it in production.
 
+`keygen` mints send-only keys by default. If this key needs to create, edit, or
+delete providers, mint it with `-admin` (or add `"admin": true` to the entry);
+a valid send-only key receives `403 {"error":"admin key required"}` on those
+writes.
+
 ### 4. Start the Server
 
 ```bash

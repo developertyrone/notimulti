@@ -15,12 +15,15 @@ import (
 	"github.com/developertyrone/notimulti/internal/providers"
 	"github.com/developertyrone/notimulti/internal/storage"
 	"github.com/developertyrone/notimulti/tests/testhelpers"
+	"github.com/gin-gonic/gin"
 )
 
 const (
 	mwEnabledKey  = "nm_enabled_key_0123456789abcdefghijklmn"
 	mwDisabledKey = "nm_disabled_key_0123456789abcdefghijk"
 	mwUnknownKey  = "nm_unknown_key_0123456789abcdefghijklmn"
+	mwAdminKey    = "nm_admin_key_0123456789abcdefghijklmnop"
+	mwSendOnlyKey = "nm_send_only_key_0123456789abcdefghijkl"
 )
 
 type httpResult struct {
@@ -49,6 +52,27 @@ func newAuthTestServer(t *testing.T, store api.APIKeyStore, authDisabled bool) *
 	repo := storage.NewRepository(db)
 
 	router := api.SetupRouter(registry, repo, nil, "dev", store, authDisabled)
+	server := httptest.NewServer(router)
+	t.Cleanup(server.Close)
+	return server
+}
+
+// newAdminGateTestServer builds a router with a read route and an admin-gated
+// write route, mirroring how the provider write endpoints are wired.
+func newAdminGateTestServer(t *testing.T, store api.APIKeyStore, authDisabled bool) *httptest.Server {
+	t.Helper()
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.Use(api.APIKeyAuthMiddleware(store, authDisabled))
+
+	router.GET("/api/v1/providers", func(c *gin.Context) {
+		c.Status(http.StatusOK)
+	})
+	router.POST("/api/v1/providers", api.RequireAdmin(), func(c *gin.Context) {
+		c.Status(http.StatusNoContent)
+	})
+
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
 	return server
@@ -284,5 +308,94 @@ func TestAuthDisabledAllowsRequestsWithoutKey(t *testing.T) {
 				t.Fatalf("status = %d, want 200 with AUTH_DISABLED; body: %s", result.status, string(result.body))
 			}
 		})
+	}
+}
+
+func TestAdminAuthorityGatesWriteRoutes(t *testing.T) {
+	store := testhelpers.NewAuthStore(t, fmt.Sprintf(
+		`{"keys":[`+
+			`{"id":"admin","key":%q,"enabled":true,"admin":true},`+
+			`{"id":"send-only","key":%q,"enabled":true},`+
+			`{"id":"disabled-admin","key":%q,"enabled":false,"admin":true}`+
+			`]}`,
+		mwAdminKey, mwSendOnlyKey, mwDisabledKey,
+	))
+	server := newAdminGateTestServer(t, store, false)
+
+	tests := []struct {
+		name       string
+		method     string
+		key        string
+		wantStatus int
+		wantError  string
+	}{
+		{name: "send-only key may read", method: http.MethodGet, key: mwSendOnlyKey, wantStatus: http.StatusOK},
+		{name: "send-only key may not write", method: http.MethodPost, key: mwSendOnlyKey, wantStatus: http.StatusForbidden, wantError: "admin key required"},
+		{name: "admin key may read", method: http.MethodGet, key: mwAdminKey, wantStatus: http.StatusOK},
+		{name: "admin key may write", method: http.MethodPost, key: mwAdminKey, wantStatus: http.StatusNoContent},
+		{name: "missing key stays unauthorized", method: http.MethodPost, key: "", wantStatus: http.StatusUnauthorized, wantError: "invalid or missing API key"},
+		{name: "unknown key stays unauthorized", method: http.MethodPost, key: mwUnknownKey, wantStatus: http.StatusUnauthorized, wantError: "invalid or missing API key"},
+		{name: "disabled admin key stays unauthorized", method: http.MethodPost, key: mwDisabledKey, wantStatus: http.StatusUnauthorized, wantError: "invalid or missing API key"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := performRequest(t, tt.method, server.URL+"/api/v1/providers", tt.key, nil)
+
+			if result.status != tt.wantStatus {
+				t.Fatalf("status = %d, want %d; body: %s", result.status, tt.wantStatus, string(result.body))
+			}
+			if tt.wantError != "" {
+				if got := decodeErrorEnvelope(t, result.body); got != tt.wantError {
+					t.Fatalf("error = %q, want %q", got, tt.wantError)
+				}
+			}
+			if tt.wantStatus == http.StatusForbidden {
+				if got := result.header.Get("WWW-Authenticate"); got != "" {
+					t.Fatalf("WWW-Authenticate = %q on a 403, want empty", got)
+				}
+			}
+			if tt.wantStatus == http.StatusUnauthorized {
+				if got := result.header.Get("WWW-Authenticate"); got != "X-API-Key" {
+					t.Fatalf("WWW-Authenticate = %q, want X-API-Key", got)
+				}
+			}
+		})
+	}
+}
+
+func TestAuthDisabledGrantsAdminAuthority(t *testing.T) {
+	server := newAdminGateTestServer(t, testhelpers.NewAuthStore(t, ""), true)
+
+	tests := []struct {
+		name string
+		key  string
+	}{
+		{name: "no key", key: ""},
+		{name: "invalid key", key: mwUnknownKey},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := performRequest(t, http.MethodPost, server.URL+"/api/v1/providers", tt.key, nil)
+
+			if result.status != http.StatusNoContent {
+				t.Fatalf("status = %d, want 204 with AUTH_DISABLED; body: %s", result.status, string(result.body))
+			}
+		})
+	}
+}
+
+func TestZeroConfiguredKeysRejectWritesWith503(t *testing.T) {
+	server := newAdminGateTestServer(t, testhelpers.NewAuthStore(t, ""), false)
+
+	result := performRequest(t, http.MethodPost, server.URL+"/api/v1/providers", mwAdminKey, nil)
+
+	if result.status != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503; body: %s", result.status, string(result.body))
+	}
+	want := "no API keys configured; set AUTH_DISABLED=true for local development"
+	if got := decodeErrorEnvelope(t, result.body); got != want {
+		t.Fatalf("error = %q, want %q", got, want)
 	}
 }

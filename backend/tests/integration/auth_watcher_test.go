@@ -17,8 +17,10 @@ import (
 )
 
 const (
-	watcherKeyA = "nm_watcher_key_a_0123456789abcdefghijk"
-	watcherKeyB = "nm_watcher_key_b_0123456789abcdefghijk"
+	watcherKeyA        = "nm_watcher_key_a_0123456789abcdefghijk"
+	watcherKeyB        = "nm_watcher_key_b_0123456789abcdefghijk"
+	watcherAdminKey    = "nm_watcher_admin_0123456789abcdefghijk"
+	watcherSendOnlyKey = "nm_watcher_send_only_0123456789abcdef"
 )
 
 // syncBuffer is an io.Writer safe for concurrent watcher and test access.
@@ -166,5 +168,70 @@ func TestWatcherReloadsAPIKeysWithoutRestart(t *testing.T) {
 		if !strings.Contains(combined, "keeping last known-good") {
 			t.Fatalf("malformed key file did not log ERROR: %s", combined)
 		}
+	})
+}
+
+func TestWatcherReloadsAdminAuthority(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping integration test in short mode")
+	}
+
+	testDir := t.TempDir()
+	keyPath := filepath.Join(testDir, auth.KeyFileName)
+
+	logs := &syncBuffer{}
+	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	// Neither entry uses the admin field on the send-only key, so this doubles
+	// as coverage for key files written before admin authority existed.
+	writeWatcherKeyFile(t, keyPath, watcherKeyFile(t,
+		auth.Key{ID: "send-only", Key: watcherSendOnlyKey, Enabled: true},
+		auth.Key{ID: "admin", Key: watcherAdminKey, Enabled: true, Admin: true},
+	))
+
+	store := auth.NewStore(keyPath, logger)
+	if err := store.Reload(); err != nil {
+		t.Fatalf("initial key load: %v", err)
+	}
+
+	assertAuthority := func(t *testing.T, key string, wantValid, wantAdmin bool) {
+		t.Helper()
+
+		valid, admin := store.Authority(key)
+		if valid != wantValid || admin != wantAdmin {
+			t.Fatalf("Authority(%q) = (valid=%v, admin=%v), want (valid=%v, admin=%v)",
+				key, valid, admin, wantValid, wantAdmin)
+		}
+	}
+
+	t.Run("initial load distinguishes admin from send-only", func(t *testing.T) {
+		assertAuthority(t, watcherSendOnlyKey, true, false)
+		assertAuthority(t, watcherAdminKey, true, true)
+	})
+
+	registry := providers.NewRegistry()
+	registry.SetLogger(logger)
+
+	watcher, err := config.NewWatcher(testDir, registry, logger)
+	if err != nil {
+		t.Fatalf("create watcher: %v", err)
+	}
+	watcher.SetKeyReloader(store)
+	watcher.Start()
+	defer stopWatcher(t, watcher)
+
+	t.Run("promoting and demoting keys takes effect after reload", func(t *testing.T) {
+		writeWatcherKeyFile(t, keyPath, watcherKeyFile(t,
+			auth.Key{ID: "send-only", Key: watcherSendOnlyKey, Enabled: true, Admin: true},
+			auth.Key{ID: "admin", Key: watcherAdminKey, Enabled: true},
+		))
+
+		waitForCondition(t, 3*time.Second, "send-only key to gain admin authority", func() bool {
+			_, admin := store.Authority(watcherSendOnlyKey)
+			return admin
+		})
+
+		assertAuthority(t, watcherSendOnlyKey, true, true)
+		assertAuthority(t, watcherAdminKey, true, false)
 	})
 }

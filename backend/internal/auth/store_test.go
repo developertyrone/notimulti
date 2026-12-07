@@ -132,6 +132,88 @@ func TestStoreReload(t *testing.T) {
 	}
 }
 
+func TestStoreAuthority(t *testing.T) {
+	const (
+		adminKey    = "nm_admin_key_0123456789abcdefghijklmnop"
+		sendOnlyKey = "nm_send_only_key_0123456789abcdefghijkl"
+	)
+
+	tests := []struct {
+		name      string
+		content   string
+		key       string
+		wantValid bool
+		wantAdmin bool
+	}{
+		{
+			name: "admin key is valid with admin authority",
+			content: keyFileContent(t,
+				auth.Key{ID: "admin", Key: adminKey, Enabled: true, Admin: true},
+			),
+			key:       adminKey,
+			wantValid: true,
+			wantAdmin: true,
+		},
+		{
+			name: "send-only key is valid without admin authority",
+			content: keyFileContent(t,
+				auth.Key{ID: "send-only", Key: sendOnlyKey, Enabled: true},
+			),
+			key:       sendOnlyKey,
+			wantValid: true,
+			wantAdmin: false,
+		},
+		{
+			name: "disabled admin key has no authority",
+			content: keyFileContent(t,
+				auth.Key{ID: "disabled-admin", Key: adminKey, Enabled: false, Admin: true},
+			),
+			key:       adminKey,
+			wantValid: false,
+			wantAdmin: false,
+		},
+		{
+			name: "unknown key has no authority",
+			content: keyFileContent(t,
+				auth.Key{ID: "admin", Key: adminKey, Enabled: true, Admin: true},
+			),
+			key:       keyB,
+			wantValid: false,
+			wantAdmin: false,
+		},
+		{
+			name:      "key file without an admin field is send-only",
+			content:   `{"keys":[{"id":"legacy","key":"` + sendOnlyKey + `","enabled":true}]}`,
+			key:       sendOnlyKey,
+			wantValid: true,
+			wantAdmin: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), auth.KeyFileName)
+			writeKeyFile(t, path, tt.content)
+
+			store := auth.NewStore(path, discardLogger())
+			if err := store.Reload(); err != nil {
+				t.Fatalf("Reload returned error: %v", err)
+			}
+
+			valid, admin := store.Authority(tt.key)
+			if valid != tt.wantValid {
+				t.Fatalf("Authority(%q) valid = %v, want %v", tt.key, valid, tt.wantValid)
+			}
+			if admin != tt.wantAdmin {
+				t.Fatalf("Authority(%q) admin = %v, want %v", tt.key, admin, tt.wantAdmin)
+			}
+			if got := store.Valid(tt.key); got != tt.wantValid {
+				t.Fatalf("Valid(%q) = %v, want %v", tt.key, got, tt.wantValid)
+			}
+		})
+	}
+}
+
 func TestStoreMissingFileFailsClosed(t *testing.T) {
 	path := filepath.Join(t.TempDir(), auth.KeyFileName)
 	logger, logs := newBufferLogger()
@@ -235,6 +317,8 @@ func TestStoreConcurrentValidateAndReload(t *testing.T) {
 				default:
 					_ = store.Valid(keyA)
 					_ = store.Valid(keyB)
+					_, _ = store.Authority(keyA)
+					_, _ = store.Authority(keyB)
 					_ = store.Count()
 				}
 			}
