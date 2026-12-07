@@ -1,29 +1,29 @@
 <template>
-  <div class="bg-white shadow rounded-lg p-6 hover:shadow-md transition-shadow">
+  <div class="bg-white shadow rounded-lg p-6 transition-shadow hover:shadow-md dark:bg-slate-900 dark:shadow-none dark:ring-1 dark:ring-slate-800">
     <div class="flex items-start justify-between">
       <div class="flex-1">
         <div class="flex items-center gap-3 mb-2">
-          <h3 class="text-lg font-semibold text-gray-900">
+          <h3 class="text-lg font-semibold text-gray-900 dark:text-slate-100">
             {{ provider.id }}
           </h3>
           <StatusBadge :status="provider.status" />
         </div>
-        
-        <p class="text-sm text-gray-600 mb-1">
+
+        <p class="text-sm text-gray-600 mb-1 dark:text-slate-400">
           Type: <span class="font-medium">{{ provider.type }}</span>
         </p>
-        
-        <p class="text-xs text-gray-500">
+
+        <p class="text-xs text-gray-500 dark:text-slate-400">
           Last updated: {{ formattedTimestamp }}
         </p>
-        
+
         <!-- T060: Display last test status -->
-        <p v-if="provider.last_test_at" class="text-xs text-gray-500 mt-1">
-          Last tested: {{ formattedLastTest }} - 
+        <p v-if="provider.last_test_at" class="text-xs text-gray-500 mt-1 dark:text-slate-400">
+          Last tested: {{ formattedLastTest }} -
           <span :class="testStatusClass">{{ provider.last_test_status }}</span>
         </p>
-        
-        <p v-if="provider.error_message" class="text-sm text-red-600 mt-2">
+
+        <p v-if="provider.error_message" class="text-sm text-red-600 mt-2 dark:text-red-400">
           {{ provider.error_message }}
         </p>
 
@@ -40,7 +40,8 @@
       <div class="flex-shrink-0 ml-4">
         <button
           @click="handleTestClick"
-          :disabled="isTestLoading || provider.status === 'error'"
+          :disabled="isTestLoading || provider.status === 'error' || isOffline"
+          :title="isOffline ? 'Server unreachable — actions are disabled' : undefined"
           class="px-4 py-2 text-sm font-medium rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           :class="testButtonClass"
         >
@@ -62,6 +63,7 @@
 import { ref, computed } from 'vue'
 import StatusBadge from './StatusBadge.vue'
 import { testProvider } from '../services/api'
+import { isOffline } from '../services/connection'
 
 interface Provider {
   id: string
@@ -123,28 +125,28 @@ const formattedLastTest = computed(() => {
 // T060: Test status styling
 const testStatusClass = computed(() => {
   if (props.provider.last_test_status === 'success') {
-    return 'text-green-600 font-medium'
+    return 'text-green-600 font-medium dark:text-green-400'
   } else if (props.provider.last_test_status === 'failed') {
-    return 'text-red-600 font-medium'
+    return 'text-red-600 font-medium dark:text-red-400'
   }
-  return 'text-gray-600'
+  return 'text-gray-600 dark:text-slate-400'
 })
 
 // T057, T062: Test button styling
 const testButtonClass = computed(() => {
   if (isTestLoading.value) {
-    return 'bg-blue-100 text-blue-700'
+    return 'bg-blue-100 text-blue-700 dark:bg-indigo-500/20 dark:text-indigo-200'
   }
-  return 'bg-blue-600 text-white hover:bg-blue-700'
+  return 'bg-blue-600 text-white hover:bg-blue-700 dark:bg-indigo-500 dark:hover:bg-indigo-400'
 })
 
 // T059: Test result styling
 const testResultClass = computed(() => {
   if (!testResult.value) return ''
   if (testResult.value.result === 'success') {
-    return 'bg-green-50 border border-green-200 text-green-800'
+    return 'bg-green-50 border border-green-200 text-green-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200'
   }
-  return 'bg-red-50 border border-red-200 text-red-800'
+  return 'bg-red-50 border border-red-200 text-red-800 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-200'
 })
 
 // T063: Format error messages to be user-friendly

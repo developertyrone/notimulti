@@ -5,9 +5,9 @@
     aria-modal="true"
     aria-labelledby="api-key-modal-title"
   >
-    <div class="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+    <div class="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl dark:bg-slate-900 dark:ring-1 dark:ring-slate-800">
       <div class="flex items-start gap-3">
-        <div class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full bg-indigo-50 text-indigo-600">
+        <div class="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full bg-indigo-50 text-indigo-600 dark:bg-indigo-500/10 dark:text-indigo-400">
           <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path
               stroke-linecap="round"
@@ -18,14 +18,14 @@
           </svg>
         </div>
         <div>
-          <h2 id="api-key-modal-title" class="text-lg font-semibold text-slate-900">API key required</h2>
-          <p class="mt-1 text-sm text-gray-600">Enter an API key to access the notification server.</p>
+          <h2 id="api-key-modal-title" class="text-lg font-semibold text-slate-900 dark:text-slate-100">API key required</h2>
+          <p class="mt-1 text-sm text-gray-600 dark:text-slate-400">Enter an API key to access the notification server.</p>
         </div>
       </div>
 
       <form class="mt-5 space-y-4" @submit.prevent="save">
         <div>
-          <label for="api-key-input" class="block text-sm font-medium text-gray-700">API key</label>
+          <label for="api-key-input" class="block text-sm font-medium text-gray-700 dark:text-slate-300">API key</label>
           <input
             id="api-key-input"
             ref="inputRef"
@@ -35,9 +35,9 @@
             autocomplete="off"
             autocapitalize="off"
             spellcheck="false"
-            class="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200 sm:text-sm"
+            class="mt-1 block w-full rounded-lg border border-gray-300 px-3 py-2 text-slate-900 shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-200 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:ring-indigo-500/40 sm:text-sm"
           />
-          <p v-if="error" role="alert" class="mt-2 text-sm text-red-600">{{ error }}</p>
+          <p v-if="error" role="alert" class="mt-2 text-sm text-red-600 dark:text-red-400">{{ error }}</p>
         </div>
 
         <div class="flex justify-end">
@@ -58,6 +58,7 @@
 import { onMounted, ref } from 'vue'
 import { provideApiKey, storeApiKey } from '../services/auth'
 import { validateApiKey } from '../services/api'
+import { isOffline } from '../services/connection'
 
 const candidate = ref('')
 const error = ref<string | null>(null)
@@ -85,7 +86,9 @@ async function save() {
     candidate.value = ''
 
     if (!isValid) {
-      error.value = 'Invalid API key. Check the key and try again.'
+      error.value = isOffline.value
+        ? 'Cannot reach the server. Check the connection and try again.'
+        : 'Invalid API key. Check the key and try again.'
       return
     }
 

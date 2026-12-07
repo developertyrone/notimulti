@@ -1,7 +1,7 @@
 <template>
   <div class="container mx-auto px-4 py-10 space-y-8">
     <!-- Hero / actions -->
-    <section class="relative overflow-hidden rounded-2xl bg-gradient-to-r from-slate-900 via-indigo-900 to-slate-800 text-white shadow-xl">
+    <section class="relative overflow-hidden rounded-2xl bg-gradient-to-r from-slate-900 via-indigo-900 to-slate-800 text-white shadow-xl ring-1 ring-slate-900/10 dark:ring-slate-700/60">
       <div class="absolute inset-0 opacity-30 bg-[radial-gradient(circle_at_20%_20%,rgba(255,255,255,0.18),transparent_35%),radial-gradient(circle_at_80%_0,rgba(255,255,255,0.12),transparent_30%)]"></div>
       <div class="relative px-6 py-8 sm:px-8 sm:py-10">
         <div class="flex flex-wrap items-start gap-6 justify-between">
@@ -59,36 +59,36 @@
 
       <div class="relative px-6 pb-6 sm:px-8">
         <div class="grid gap-4 sm:grid-cols-2 -mt-6">
-          <div class="rounded-xl bg-white/90 backdrop-blur text-slate-900 p-4 shadow">
-            <p class="text-sm text-slate-500">Providers</p>
+          <div class="rounded-xl bg-white/90 backdrop-blur text-slate-900 p-4 shadow dark:bg-slate-900/85 dark:text-slate-100 dark:ring-1 dark:ring-slate-700">
+            <p class="text-sm text-slate-500 dark:text-slate-400">Providers</p>
             <p class="text-2xl font-semibold">{{ providerCount }}</p>
           </div>
-          <div class="rounded-xl bg-white/90 backdrop-blur text-slate-900 p-4 shadow">
-            <p class="text-sm text-slate-500">Status</p>
-            <p class="text-base font-medium text-emerald-600">Live</p>
+          <div class="rounded-xl bg-white/90 backdrop-blur text-slate-900 p-4 shadow dark:bg-slate-900/85 dark:text-slate-100 dark:ring-1 dark:ring-slate-700">
+            <p class="text-sm text-slate-500 dark:text-slate-400">Status</p>
+            <p class="text-base font-medium text-emerald-600 dark:text-emerald-400">Live</p>
           </div>
         </div>
 
-        <div class="mt-6 rounded-2xl bg-white/90 backdrop-blur text-slate-900 p-4 sm:p-6 shadow">
+        <div class="mt-6 rounded-2xl bg-white/90 backdrop-blur text-slate-900 p-4 sm:p-6 shadow dark:bg-slate-900/85 dark:text-slate-100 dark:ring-1 dark:ring-slate-700">
           <!-- Loading state -->
           <div v-if="loading" class="flex items-center justify-center py-12">
             <div class="text-center">
               <div class="inline-block animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600 mb-4"></div>
-              <p class="text-gray-600">Loading providers...</p>
+              <p class="text-gray-600 dark:text-slate-400">Loading providers...</p>
             </div>
           </div>
 
           <!-- Error state -->
-          <div v-else-if="error" class="bg-red-50 border border-red-200 rounded-lg p-4">
+          <div v-else-if="error" class="bg-red-50 border border-red-200 rounded-lg p-4 dark:border-red-500/30 dark:bg-red-500/10">
             <div class="flex items-center gap-3">
-              <svg class="h-5 w-5 text-red-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <svg class="h-5 w-5 text-red-600 dark:text-red-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
               </svg>
               <div class="flex-1">
-                <h3 class="text-sm font-semibold text-red-900">Failed to load providers</h3>
-                <p class="text-sm text-red-700 mt-1">{{ error }}</p>
+                <h3 class="text-sm font-semibold text-red-900 dark:text-red-200">Failed to load providers</h3>
+                <p class="text-sm text-red-700 mt-1 dark:text-red-300">{{ error }}</p>
               </div>
-              <button 
+              <button
                 @click="loadProviders"
                 class="px-3 py-1.5 bg-red-600 text-white rounded-md hover:bg-red-700 transition-colors text-sm"
               >
@@ -98,25 +98,25 @@
           </div>
 
           <!-- Empty state -->
-          <div v-else-if="providers.length === 0" class="bg-gray-50 border border-gray-200 rounded-lg p-8 text-center">
-            <svg class="h-16 w-16 text-gray-400 mx-auto mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <div v-else-if="providers.length === 0" class="bg-gray-50 border border-gray-200 rounded-lg p-8 text-center dark:border-slate-700 dark:bg-slate-800/50">
+            <svg class="h-16 w-16 text-gray-400 mx-auto mb-4 dark:text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
             </svg>
-            <h3 class="text-lg font-semibold text-gray-900 mb-2">No providers configured</h3>
-            <p class="text-gray-600">Add provider configuration files to the CONFIG_DIR to get started.</p>
+            <h3 class="text-lg font-semibold text-gray-900 mb-2 dark:text-slate-100">No providers configured</h3>
+            <p class="text-gray-600 dark:text-slate-400">Add provider configuration files to the CONFIG_DIR to get started.</p>
           </div>
 
           <!-- Provider grid -->
           <div v-else class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
-            <ProviderCard 
-              v-for="provider in providers" 
+            <ProviderCard
+              v-for="provider in providers"
               :key="provider.id"
               :provider="provider"
             />
           </div>
 
           <!-- Last updated footer -->
-          <div v-if="!loading && !error" class="mt-6 text-center text-sm text-gray-500">
+          <div v-if="!loading && !error" class="mt-6 text-center text-sm text-gray-500 dark:text-slate-400">
             Last refreshed: {{ lastRefreshed }}
             <span class="mx-2">•</span>
             Auto-refresh every 30 seconds
@@ -161,7 +161,7 @@ async function loadProviders() {
 onMounted(() => {
   // Initial load
   loadProviders()
-  
+
   // Set up auto-refresh every 30 seconds
   refreshInterval = window.setInterval(() => {
     loadProviders()

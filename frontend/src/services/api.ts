@@ -1,28 +1,82 @@
 // API service for communication with notification server backend
 
 import { getStoredApiKey, requireApiKey } from './auth'
+import { isOffline, markOffline, markOnline } from './connection'
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || window.location.origin
 const JSON_HEADERS = { 'Content-Type': 'application/json' }
+
+/** Shown when a write is rejected because the stored key is not an admin key. */
+export const WRITE_FORBIDDEN_MESSAGE = 'This key cannot modify providers.'
+
+/** An HTTP failure with the status attached, so views can react precisely. */
+export class ApiError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+/** Refused before touching the network because the server is unreachable. */
+export class OfflineWriteError extends Error {
+  constructor() {
+    super('Cannot reach the notification server. Write actions are disabled.')
+    this.name = 'OfflineWriteError'
+  }
+}
+
+/**
+ * Maps a non-OK response to an error. A 403 on a write means the key is valid
+ * but lacks admin authority: the caller should show this message inline, not
+ * reopen the key prompt (which is reserved for 401).
+ */
+export function apiErrorForResponse(method: string, status: number): ApiError {
+  if (status === 403 && method.toUpperCase() !== 'GET') {
+    return new ApiError(status, WRITE_FORBIDDEN_MESSAGE)
+  }
+  return new ApiError(status, `HTTP error! status: ${status}`)
+}
 
 function apiKeyHeaders(key: string | null): Record<string, string> {
   return key ? { ...JSON_HEADERS, 'X-API-Key': key } : { ...JSON_HEADERS }
 }
 
+function networkErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'Network request failed'
+}
+
+async function send(path: string, init: RequestInit, key: string | null): Promise<Response> {
+  try {
+    const response = await fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      headers: apiKeyHeaders(key),
+    })
+    // Any HTTP response means the server is reachable, including 4xx/5xx.
+    markOnline()
+    return response
+  } catch (error) {
+    markOffline(networkErrorMessage(error))
+    throw error
+  }
+}
+
 async function request(path: string, init: RequestInit = {}): Promise<Response> {
-  let response = await fetch(`${API_BASE_URL}${path}`, {
-    ...init,
-    headers: apiKeyHeaders(getStoredApiKey()),
-  })
+  const method = (init.method ?? 'GET').toUpperCase()
+  if (method !== 'GET' && isOffline.value) {
+    // Never queue a mutation against a server we know is unreachable.
+    throw new OfflineWriteError()
+  }
+
+  let response = await send(path, init, getStoredApiKey())
 
   // A 401 means the UI needs a key. Wait for one submission, then retry the
   // same request so the view loads without a manual refresh.
   while (response.status === 401) {
     const key = await requireApiKey()
-    response = await fetch(`${API_BASE_URL}${path}`, {
-      ...init,
-      headers: apiKeyHeaders(key),
-    })
+    response = await send(path, init, key)
   }
 
   return response
@@ -38,8 +92,25 @@ export async function validateApiKey(key: string): Promise<boolean> {
       method: 'GET',
       headers: apiKeyHeaders(key),
     })
+    markOnline()
     return response.ok
-  } catch {
+  } catch (error) {
+    markOffline(networkErrorMessage(error))
+    return false
+  }
+}
+
+/**
+ * Probes the unauthenticated health endpoint so the banner can recover
+ * without forcing a key prompt. Returns true when the server answered.
+ */
+export async function checkServerReachable(): Promise<boolean> {
+  try {
+    await fetch(`${API_BASE_URL}/api/v1/health`, { method: 'GET' })
+    markOnline()
+    return true
+  } catch (error) {
+    markOffline(networkErrorMessage(error))
     return false
   }
 }
@@ -107,7 +178,7 @@ export async function fetchProviders(): Promise<Provider[]> {
     const response = await request('/api/v1/providers', { method: 'GET' })
 
     if (!response.ok) {
-      throw new Error(`HTTP error! status: ${response.status}`)
+      throw apiErrorForResponse('GET', response.status)
     }
 
     const data: ProvidersResponse = await response.json()
@@ -132,7 +203,7 @@ export async function fetchProviderDetail(id: string): Promise<Provider> {
       if (response.status === 404) {
         throw new Error(`Provider not found: ${id}`)
       }
-      throw new Error(`HTTP error! status: ${response.status}`)
+      throw apiErrorForResponse('GET', response.status)
     }
 
     const data: Provider = await response.json()
@@ -164,7 +235,7 @@ export async function getNotificationHistory(filters?: HistoryFilters): Promise<
     const response = await request(`/api/v1/notifications/history?${params}`, { method: 'GET' })
 
     if (!response.ok) {
-      throw new Error(`HTTP error! status: ${response.status}`)
+      throw apiErrorForResponse('GET', response.status)
     }
 
     return await response.json()
@@ -188,7 +259,7 @@ export async function getNotificationDetail(id: number): Promise<NotificationLog
       if (response.status === 404) {
         throw new Error(`Notification not found: ${id}`)
       }
-      throw new Error(`HTTP error! status: ${response.status}`)
+      throw apiErrorForResponse('GET', response.status)
     }
 
     return await response.json()
@@ -209,7 +280,7 @@ export async function testProvider(providerId: string): Promise<any> {
     const response = await request(`/api/v1/providers/${providerId}/test`, { method: 'POST' })
 
     if (!response.ok) {
-      throw new Error(`HTTP error! status: ${response.status}`)
+      throw apiErrorForResponse('POST', response.status)
     }
 
     return await response.json()

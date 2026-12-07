@@ -1,7 +1,9 @@
-import { describe, it, expect } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { describe, it, expect, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
 import ProviderCard from '../../src/components/ProviderCard.vue'
 import StatusBadge from '../../src/components/StatusBadge.vue'
+import { isAuthRequired, provideApiKey } from '../../src/services/auth'
+import { markOffline, markOnline } from '../../src/services/connection'
 
 describe('ProviderCard', () => {
   const mockProvider = {
@@ -151,5 +153,51 @@ describe('ProviderCard', () => {
 
     expect(wrapper.text()).toContain('Type:')
     expect(wrapper.text()).toContain('telegram')
+  })
+
+  it('disables the test action while the server is unreachable', () => {
+    markOffline()
+    const wrapper = mount(ProviderCard, {
+      props: {
+        provider: mockProvider
+      },
+      global: {
+        components: {
+          StatusBadge
+        }
+      }
+    })
+
+    const testButton = wrapper.findAll('button').find((button) => button.text() === 'Test')
+    expect(testButton).toBeDefined()
+    expect(testButton!.attributes('disabled')).toBeDefined()
+
+    markOnline()
+  })
+
+  it('shows the admin-key message inline for a 403 on a write', async () => {
+    provideApiKey('')
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 403 })
+    global.fetch = fetchMock
+
+    const wrapper = mount(ProviderCard, {
+      props: {
+        provider: mockProvider
+      },
+      global: {
+        components: {
+          StatusBadge
+        }
+      }
+    })
+
+    const testButton = wrapper.findAll('button').find((button) => button.text() === 'Test')
+    await testButton!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('This key cannot modify providers.')
+    expect(isAuthRequired.value).toBe(false)
+
+    markOnline()
   })
 })

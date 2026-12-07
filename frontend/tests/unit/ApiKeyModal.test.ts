@@ -8,6 +8,7 @@ import {
   requireApiKey
 } from '../../src/services/auth'
 import { validateApiKey } from '../../src/services/api'
+import { markOffline, markOnline } from '../../src/services/connection'
 
 vi.mock('../../src/services/api', () => ({
   validateApiKey: vi.fn()
@@ -18,6 +19,7 @@ describe('ApiKeyModal', () => {
     window.localStorage.clear()
     // Close any prompt left open by an earlier test.
     provideApiKey('')
+    markOnline()
     vi.mocked(validateApiKey).mockReset()
   })
 
@@ -65,6 +67,24 @@ describe('ApiKeyModal', () => {
     expect(isAuthRequired.value).toBe(false)
     expect((input.element as HTMLInputElement).value).toBe('')
     await expect(pending).resolves.toBe('nm_good_key')
+  })
+
+  it('reports an unreachable server instead of a bad key', async () => {
+    markOffline()
+    vi.mocked(validateApiKey).mockResolvedValue(false)
+
+    const { pending, wrapper } = await mountForPrompt()
+    await wrapper.get('input[type="password"]').setValue('nm_any_key')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Cannot reach the server')
+    expect(wrapper.text()).not.toContain('Invalid API key')
+    expect(isAuthRequired.value).toBe(true)
+
+    markOnline()
+    provideApiKey('cleanup')
+    await pending
   })
 
   it('requires a key before validating', async () => {
