@@ -43,10 +43,30 @@ type debouncer struct {
 	handler func(string)
 }
 
+// WatcherOption customizes optional watcher behaviour.
+type WatcherOption func(*watcherConfig)
+
+type watcherConfig struct {
+	debounce time.Duration
+}
+
+// WithDebounce overrides how long the watcher waits after the last file event
+// before reloading a configuration. The default remains 300ms.
+func WithDebounce(d time.Duration) WatcherOption {
+	return func(cfg *watcherConfig) {
+		cfg.debounce = d
+	}
+}
+
 // NewWatcher creates a new configuration file watcher
-func NewWatcher(configDir string, registry *providers.Registry, logger *slog.Logger) (*Watcher, error) {
+func NewWatcher(configDir string, registry *providers.Registry, logger *slog.Logger, opts ...WatcherOption) (*Watcher, error) {
 	loader := NewLoader(configDir)
 	factory := providers.NewFactory()
+
+	cfg := watcherConfig{debounce: 300 * time.Millisecond}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
 
 	fsWatcher, err := fsnotify.NewWatcher()
 	if err != nil {
@@ -66,10 +86,10 @@ func NewWatcher(configDir string, registry *providers.Registry, logger *slog.Log
 		cancel:    cancel,
 	}
 
-	// Initialize debouncer with 300ms delay
+	// Initialize debouncer with the configured delay (300ms by default).
 	w.debouncer = &debouncer{
 		timers:  make(map[string]*time.Timer),
-		delay:   300 * time.Millisecond,
+		delay:   cfg.debounce,
 		handler: w.handleFileChange,
 	}
 

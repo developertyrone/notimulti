@@ -1,6 +1,7 @@
 package unit
 
 import (
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -66,6 +67,59 @@ func TestWatcherDebouncing(t *testing.T) {
 	// should prevent unnecessary reloads. We just verify no panic occurred.
 	// Detailed verification would require exposing internal counters.
 	t.Log("Debouncing test completed without errors")
+}
+
+// TestWatcherWithDebounceHonoursDelay verifies that WithDebounce replaces the
+// default coalescing window instead of being silently ignored.
+func TestWatcherWithDebounceHonoursDelay(t *testing.T) {
+	testDir := t.TempDir()
+
+	registry := providers.NewRegistry()
+	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelError}))
+	registry.SetLogger(logger)
+
+	const debounce = 600 * time.Millisecond
+	watcher, err := config.NewWatcher(testDir, registry, logger, config.WithDebounce(debounce))
+	if err != nil {
+		t.Fatalf("Failed to create watcher: %v", err)
+	}
+	defer stopUnitWatcher(t, watcher)
+
+	watcher.Start()
+
+	configPath := filepath.Join(testDir, "debounced-provider.json")
+	configContent := `{
+		"id": "debounced-provider",
+		"type": "telegram",
+		"enabled": true,
+		"config": {
+			"bot_token": "test-token",
+			"default_chat_id": "123456"
+		}
+	}`
+	writtenAt := time.Now()
+	if err := os.WriteFile(configPath, []byte(configContent), 0644); err != nil {
+		t.Fatalf("Failed to write config: %v", err)
+	}
+
+	// Well inside the configured window the watcher must not have applied the
+	// change yet.
+	time.Sleep(debounce / 4)
+	if _, err := registry.Get("debounced-provider"); err == nil {
+		t.Fatalf("Provider registered before the configured %s debounce elapsed", debounce)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := registry.Get("debounced-provider"); err == nil {
+			if elapsed := time.Since(writtenAt); elapsed < debounce {
+				t.Fatalf("Provider applied after %s, want at least the configured %s", elapsed, debounce)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("Provider was not registered after the configured debounce elapsed")
 }
 
 // TestWatcherContextCancellation tests that Stop() properly terminates the watcher
@@ -420,5 +474,72 @@ func TestWatcherCreatesEmailProvider(t *testing.T) {
 	}
 	if provider.GetType() != "email" {
 		t.Fatalf("Expected provider type email, got %s", provider.GetType())
+	}
+}
+
+// TestWatcherDebounceOption proves the watcher honours an injected debounce
+// delay. The custom delay is deliberately longer than the 300ms default, so an
+// option that is ignored (or wired to zero) registers the provider too early
+// and fails the lower-bound assertion.
+func TestWatcherDebounceOption(t *testing.T) {
+	tests := []struct {
+		name     string
+		opts     []config.WatcherOption
+		minDelay time.Duration
+	}{
+		{
+			name:     "configured delay defers the reload",
+			opts:     []config.WatcherOption{config.WithDebounce(500 * time.Millisecond)},
+			minDelay: 400 * time.Millisecond,
+		},
+		{
+			name:     "default delay still applies",
+			minDelay: 200 * time.Millisecond,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testDir := t.TempDir()
+			registry := providers.NewRegistry()
+			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+			registry.SetLogger(logger)
+
+			watcher, err := config.NewWatcher(testDir, registry, logger, tt.opts...)
+			if err != nil {
+				t.Fatalf("Failed to create watcher: %v", err)
+			}
+			defer stopUnitWatcher(t, watcher)
+			watcher.Start()
+
+			configPath := filepath.Join(testDir, "debounce-option.json")
+			content := `{
+				"id": "debounce-option",
+				"type": "email",
+				"enabled": true,
+				"config": {
+					"host": "smtp.example.com",
+					"port": 2525,
+					"username": "alerts@example.com",
+					"password": "test-password",
+					"from": "alerts@example.com"
+				}
+			}`
+
+			started := time.Now()
+			if err := os.WriteFile(configPath, []byte(content), 0o600); err != nil {
+				t.Fatalf("Failed to write config: %v", err)
+			}
+
+			waitForCachedStatus(t, registry, "debounce-option", func(cached providers.CachedProviderStatus) bool {
+				return cached.Status != nil
+			})
+
+			elapsed := time.Since(started)
+			t.Logf("provider applied after %v (minimum %v)", elapsed, tt.minDelay)
+			if elapsed < tt.minDelay {
+				t.Fatalf("provider applied after %v, want at least %v: debounce delay not honoured", elapsed, tt.minDelay)
+			}
+		})
 	}
 }
