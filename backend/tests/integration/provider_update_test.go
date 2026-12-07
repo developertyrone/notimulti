@@ -34,7 +34,7 @@ type updateHarness struct {
 	repo     *storage.Repository
 }
 
-func newUpdateHarness(t *testing.T) *updateHarness {
+func newUpdateHarness(t *testing.T, watcherOpts ...config.WatcherOption) *updateHarness {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -70,7 +70,7 @@ func newUpdateHarness(t *testing.T) *updateHarness {
 	registry := providers.NewRegistry()
 	registry.SetLogger(logger)
 
-	watcher, err := config.NewWatcher(dir, registry, logger)
+	watcher, err := config.NewWatcher(dir, registry, logger, watcherOpts...)
 	if err != nil {
 		t.Fatalf("create watcher: %v", err)
 	}
@@ -581,7 +581,10 @@ func TestProviderUpdateReloadFailureReportsServerText(t *testing.T) {
 		t.Skip("Skipping integration test in short mode")
 	}
 
-	h := newUpdateHarness(t)
+	// A long debounce keeps the corrupt write and the watcher's read ordered:
+	// both writes land well inside one debounce window, so the watcher never
+	// reads (and applies) the intermediate valid update.
+	h := newUpdateHarness(t, config.WithDebounce(5*time.Second))
 	status, body, _ := h.do(t, http.MethodPost, "/api/v1/providers", createAdminKey, telegramPayload("reload-failure"))
 	if status != http.StatusCreated {
 		t.Fatalf("create status = %d, want 201; body: %s", status, string(body))
