@@ -1,81 +1,299 @@
-import { describe, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import NotificationHistory from '../../src/components/NotificationHistory.vue'
+import * as api from '../../src/services/api'
+import type { NotificationLogEntry } from '../../src/services/api'
 
-// T029 [P] [US1] Frontend unit test for NotificationHistory.vue
-// TODO: Implement tests for data rendering, filter application, loading states
-//
-// Test scenarios:
-// - Component renders notification table with correct columns
-// - Notifications are displayed with proper formatting
-// - Status badges render correctly for each status type
-// - Loading state shows spinner/skeleton
-// - Error state shows error message
-// - Empty state shows helpful message
-// - Filter controls (provider, status, date range) render
-// - Applying filters triggers API call with correct parameters
-// - Pagination component receives correct props
-// - Clicking "View Details" emits show-detail event with notification ID
-// - Date formatting helper works correctly
-// - Message truncation works for long messages
+vi.mock('../../src/services/api', () => ({
+  fetchProviders: vi.fn(),
+  getNotificationHistory: vi.fn()
+}))
 
-describe('NotificationHistory.vue - Placeholder', () => {
-  it.skip('should render notification table with columns', () => {
-    // TODO: Mount component with mock data
-    // TODO: Verify table headers (Provider, Recipient, Message, Status, Created, Actions)
-    // TODO: Verify notification rows are rendered
+function entry(overrides: Partial<NotificationLogEntry> = {}): NotificationLogEntry {
+  return {
+    id: 20,
+    provider_id: 'telegram-ops',
+    provider_type: 'telegram',
+    recipient: 'chat-42',
+    message: 'build finished',
+    priority: 'normal',
+    status: 'sent',
+    attempts: 1,
+    created_at: '2026-12-07 12:00:00',
+    is_test: false,
+    ...overrides
+  }
+}
+
+function response(
+  notifications: NotificationLogEntry[] | null,
+  pagination: { page_size: number; has_more: boolean; next_cursor?: number } = {
+    page_size: 50,
+    has_more: false
+  }
+) {
+  return { notifications, pagination }
+}
+
+/**
+ * Mounts at a /history URL carrying the given query string, so the tests can
+ * assert that filters are read from (and written to) the address bar.
+ */
+async function mountHistory(path = '/history') {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/history', component: { template: '<div />' } }]
+  })
+  await router.push(path)
+  await router.isReady()
+
+  const wrapper = mount(NotificationHistory, { global: { plugins: [router] } })
+  await flushPromises()
+
+  return { wrapper, router }
+}
+
+/** Matches the backend's SQLite DATETIME text comparison. */
+function sqliteTimestamp(value: string): string {
+  return new Date(value).toISOString().slice(0, 19).replace('T', ' ')
+}
+
+describe('NotificationHistory', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+
+    vi.mocked(api.fetchProviders).mockResolvedValue([
+      {
+        id: 'telegram-ops',
+        type: 'telegram',
+        status: 'active',
+        last_updated: '2026-12-07T11:59:00Z'
+      },
+      {
+        id: 'email-ops',
+        type: 'email',
+        status: 'active',
+        last_updated: '2026-12-07T11:59:00Z'
+      }
+    ])
+    vi.mocked(api.getNotificationHistory).mockResolvedValue(response([entry()]))
   })
 
-  it.skip('should show loading state initially', () => {
-    // TODO: Mount component
-    // TODO: Verify loading indicator is shown
-    // TODO: Verify table is not visible during loading
+  it('renders notification rows after loading', async () => {
+    const { wrapper } = await mountHistory()
+
+    expect(api.getNotificationHistory).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('telegram-ops')
+    expect(wrapper.text()).toContain('chat-42')
+    expect(wrapper.text()).toContain('build finished')
+    expect(wrapper.find('table').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('Loading notifications')
   })
 
-  it.skip('should show error state on API failure', () => {
-    // TODO: Mock API to return error
-    // TODO: Mount component
-    // TODO: Verify error message is displayed
+  it('renders the empty state when the API returns no rows', async () => {
+    vi.mocked(api.getNotificationHistory).mockResolvedValue(response([]))
+
+    const { wrapper } = await mountHistory()
+
+    expect(wrapper.text()).toContain('No notifications found')
+    expect(wrapper.find('table').exists()).toBe(false)
   })
 
-  it.skip('should show empty state when no notifications', () => {
-    // TODO: Mock API to return empty array
-    // TODO: Mount component
-    // TODO: Verify empty state message is shown
+  it('treats a null notifications list as an empty list', async () => {
+    vi.mocked(api.getNotificationHistory).mockResolvedValue(response(null))
+
+    const { wrapper } = await mountHistory()
+
+    expect(wrapper.text()).toContain('No notifications found')
+    expect(wrapper.find('table').exists()).toBe(false)
   })
 
-  it.skip('should render filter controls', () => {
-    // TODO: Mount component
-    // TODO: Verify provider dropdown exists
-    // TODO: Verify status dropdown exists
-    // TODO: Verify date range inputs exist
-    // TODO: Verify include_tests checkbox exists
+  it('renders the error state and can retry', async () => {
+    vi.mocked(api.getNotificationHistory).mockRejectedValueOnce(new Error('history offline'))
+
+    const { wrapper } = await mountHistory()
+
+    expect(wrapper.text()).toContain('Failed to load notifications')
+    expect(wrapper.text()).toContain('history offline')
+
+    vi.mocked(api.getNotificationHistory).mockResolvedValueOnce(response([entry()]))
+    const retry = wrapper.findAll('button').find((button) => button.text() === 'Retry')
+    await retry!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('telegram-ops')
+    expect(wrapper.text()).not.toContain('history offline')
   })
 
-  it.skip('should apply filters and reload data', async () => {
-    // TODO: Mount component
-    // TODO: Select provider filter
-    // TODO: Verify API called with provider_id parameter
+  it('renders every filter control, including the provider type', async () => {
+    const { wrapper } = await mountHistory()
+
+    expect(wrapper.find('#provider-filter').exists()).toBe(true)
+    expect(wrapper.find('#type-filter').exists()).toBe(true)
+    expect(wrapper.find('#status-filter').exists()).toBe(true)
+    expect(wrapper.find('#date-from').exists()).toBe(true)
+    expect(wrapper.find('#date-to').exists()).toBe(true)
+    expect(wrapper.find('#include-tests').exists()).toBe(true)
+
+    const typeValues = wrapper
+      .findAll('#type-filter option')
+      .map((option) => (option.element as HTMLOptionElement).value)
+    expect(typeValues).toEqual(['', 'telegram', 'email'])
   })
 
-  it.skip('should emit show-detail event when View Details clicked', async () => {
-    // TODO: Mount component with mock data
-    // TODO: Click "View Details" button
-    // TODO: Verify show-detail event emitted with notification ID
+  it('reads shareable filters from the query string and requests them once', async () => {
+    await mountHistory(
+      '/history?provider_id=telegram-ops&provider_type=telegram&status=failed' +
+        '&date_from=2026-12-01T10:00&date_to=2026-12-02T11:30&include_tests=false'
+    )
+
+    expect(api.getNotificationHistory).toHaveBeenCalledTimes(1)
+    expect(api.getNotificationHistory).toHaveBeenCalledWith({
+      page_size: 50,
+      include_tests: false,
+      provider_id: 'telegram-ops',
+      provider_type: 'telegram',
+      status: 'failed',
+      date_from: sqliteTimestamp('2026-12-01T10:00'),
+      date_to: sqliteTimestamp('2026-12-02T11:30')
+    })
   })
 
-  it.skip('should paginate results', async () => {
-    // TODO: Mount component with paginated data
-    // TODO: Verify Pagination component receives correct props
-    // TODO: Trigger page navigation
-    // TODO: Verify API called with cursor parameter
+  it('reflects shareable filters in the controls', async () => {
+    const { wrapper } = await mountHistory(
+      '/history?provider_id=email-ops&provider_type=email&status=sent&include_tests=false'
+    )
+
+    expect((wrapper.get('#provider-filter').element as HTMLSelectElement).value).toBe('email-ops')
+    expect((wrapper.get('#type-filter').element as HTMLSelectElement).value).toBe('email')
+    expect((wrapper.get('#status-filter').element as HTMLSelectElement).value).toBe('sent')
+    expect((wrapper.get('#include-tests').element as HTMLInputElement).checked).toBe(false)
   })
 
-  it.skip('should format dates correctly', () => {
-    // TODO: Test formatDate helper function
-    // TODO: Verify ISO dates are converted to locale string
+  it('changing a filter resets the cursor and issues exactly one request', async () => {
+    vi.mocked(api.getNotificationHistory).mockResolvedValue(
+      response([entry()], { page_size: 50, has_more: true, next_cursor: 10 })
+    )
+
+    const { wrapper, router } = await mountHistory()
+
+    // Move off the first page so the reset is observable.
+    await wrapper.get('[aria-label="Next page"]').trigger('click')
+    await flushPromises()
+    expect(api.getNotificationHistory).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cursor: 10 })
+    )
+
+    vi.mocked(api.getNotificationHistory).mockClear()
+
+    await wrapper.get('#provider-filter').setValue('telegram-ops')
+    await flushPromises()
+
+    expect(api.getNotificationHistory).toHaveBeenCalledTimes(1)
+    const request = vi.mocked(api.getNotificationHistory).mock.calls[0][0]
+    expect(request).toMatchObject({
+      page_size: 50,
+      provider_id: 'telegram-ops',
+      include_tests: true
+    })
+    expect(request?.cursor).toBeUndefined()
+    expect(router.currentRoute.value.query.provider_id).toBe('telegram-ops')
   })
 
-  it.skip('should truncate long messages', () => {
-    // TODO: Test truncate helper function
-    // TODO: Verify messages longer than limit are truncated with "..."
+  it('serialises the include-tests toggle into the query string', async () => {
+    const { wrapper, router } = await mountHistory()
+
+    await wrapper.get('#include-tests').setValue(false)
+    await flushPromises()
+
+    expect(router.currentRoute.value.query.include_tests).toBe('false')
+    expect(api.getNotificationHistory).toHaveBeenLastCalledWith(
+      expect.objectContaining({ include_tests: false })
+    )
+  })
+
+  it('serialises type, status and date filters into the query string', async () => {
+    const { wrapper, router } = await mountHistory()
+
+    await wrapper.get('#type-filter').setValue('email')
+    await wrapper.get('#status-filter').setValue('failed')
+    await wrapper.get('#date-from').setValue('2026-12-01T10:00')
+    await wrapper.get('#date-to').setValue('2026-12-02T11:30')
+    await flushPromises()
+
+    expect(router.currentRoute.value.query).toMatchObject({
+      provider_type: 'email',
+      status: 'failed',
+      date_from: '2026-12-01T10:00',
+      date_to: '2026-12-02T11:30'
+    })
+    expect(api.getNotificationHistory).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider_type: 'email',
+        status: 'failed',
+        date_from: sqliteTimestamp('2026-12-01T10:00'),
+        date_to: sqliteTimestamp('2026-12-02T11:30')
+      })
+    )
+  })
+
+  it('pages forward with next_cursor and back to the same rows', async () => {
+    const firstPage = response([entry({ id: 20, provider_id: 'first-page' })], {
+      page_size: 50,
+      has_more: true,
+      next_cursor: 10
+    })
+    const secondPage = response([entry({ id: 10, provider_id: 'second-page' })], {
+      page_size: 50,
+      has_more: false
+    })
+    vi.mocked(api.getNotificationHistory).mockImplementation(async (filters) =>
+      filters?.cursor === 10 ? secondPage : firstPage
+    )
+
+    const { wrapper } = await mountHistory()
+
+    expect(wrapper.text()).toContain('first-page')
+
+    await wrapper.get('[aria-label="Next page"]').trigger('click')
+    await flushPromises()
+
+    expect(api.getNotificationHistory).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cursor: 10, page_size: 50 })
+    )
+    expect(wrapper.text()).toContain('second-page')
+    expect(wrapper.text()).not.toContain('first-page')
+
+    await wrapper.get('[aria-label="Previous page"]').trigger('click')
+    await flushPromises()
+
+    const backRequest = vi.mocked(api.getNotificationHistory).mock.calls.at(-1)?.[0]
+    expect(backRequest?.cursor).toBeUndefined()
+    expect(wrapper.text()).toContain('first-page')
+    expect(wrapper.text()).not.toContain('second-page')
+  })
+
+  it('disables next when the API returns no next_cursor', async () => {
+    const { wrapper } = await mountHistory()
+
+    expect(
+      wrapper.get('[aria-label="Next page"]').attributes('disabled')
+    ).toBeDefined()
+    expect(
+      wrapper.get('[aria-label="Previous page"]').attributes('disabled')
+    ).toBeDefined()
+  })
+
+  it('emits the full notification when Details is clicked', async () => {
+    const notification = entry({ id: 77 })
+    vi.mocked(api.getNotificationHistory).mockResolvedValue(response([notification]))
+
+    const { wrapper } = await mountHistory()
+    const details = wrapper.findAll('button').find((button) => button.text() === 'Details')
+    await details!.trigger('click')
+
+    expect(wrapper.emitted('show-detail')).toHaveLength(1)
+    expect(wrapper.emitted('show-detail')![0][0]).toMatchObject({ id: 77 })
   })
 })

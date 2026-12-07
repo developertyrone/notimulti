@@ -25,7 +25,7 @@
         </p>
       </div>
       <div class="flex items-center space-x-4">
-        <div>
+        <div v-if="showPageSize">
           <label for="page-size" class="text-sm text-gray-700 mr-2 dark:text-slate-300">Page size:</label>
           <select
             id="page-size"
@@ -43,6 +43,7 @@
           <button
             @click="$emit('prev')"
             :disabled="!hasPrev"
+            aria-label="Previous page"
             class="relative inline-flex items-center rounded-l-md px-2 py-2 text-gray-400 ring-1 ring-inset ring-gray-300 hover:bg-gray-50 focus:z-20 focus:outline-offset-0 disabled:opacity-50 disabled:cursor-not-allowed dark:text-slate-400 dark:ring-slate-700 dark:hover:bg-slate-800"
           >
             <span class="sr-only">Previous</span>
@@ -53,6 +54,7 @@
           <button
             @click="$emit('next')"
             :disabled="!hasNext"
+            aria-label="Next page"
             class="relative inline-flex items-center rounded-r-md px-2 py-2 text-gray-400 ring-1 ring-inset ring-gray-300 hover:bg-gray-50 focus:z-20 focus:outline-offset-0 disabled:opacity-50 disabled:cursor-not-allowed dark:text-slate-400 dark:ring-slate-700 dark:hover:bg-slate-800"
           >
             <span class="sr-only">Next</span>
@@ -81,6 +83,10 @@ export default {
     pageSize: {
       type: Number,
       default: 50
+    },
+    showPageSize: {
+      type: Boolean,
+      default: true
     }
   },
   emits: ['next', 'prev', 'update:pageSize']

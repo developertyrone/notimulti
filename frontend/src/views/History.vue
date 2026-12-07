@@ -1,64 +1,44 @@
 <template>
-  <div class="history-view container mx-auto px-4 py-6">
-    <!-- Page Header -->
-    <div class="mb-6">
-      <p class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-600 dark:text-indigo-400">
-        Deliveries
-      </p>
-      <h1 class="mt-1 text-3xl font-bold tracking-tight text-gray-900 dark:text-slate-100">
-        Notification History
-      </h1>
-      <p class="mt-2 text-sm text-gray-600 dark:text-slate-400">
-        View all sent notifications, delivery status, and error details
-      </p>
+  <div class="mx-auto max-w-7xl space-y-6 px-4 py-8">
+    <div class="flex flex-wrap items-end justify-between gap-4">
+      <div>
+        <p class="text-xs font-semibold uppercase tracking-[0.2em] text-indigo-600 dark:text-indigo-400">
+          Deliveries
+        </p>
+        <h1 class="mt-1 text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+          Notification History
+        </h1>
+        <p class="mt-1 max-w-2xl text-sm text-slate-600 dark:text-slate-400">
+          Every delivery attempt, with the filters and delivery evidence needed to diagnose a failure.
+        </p>
+      </div>
     </div>
 
-    <!-- Notification History Component -->
     <NotificationHistory @show-detail="showDetail" />
 
-    <!-- Notification Detail Modal -->
     <NotificationDetail
-      :notification-id="selectedNotificationId"
+      :notification="selectedNotification"
       :is-open="isDetailOpen"
       @close="closeDetail"
     />
   </div>
 </template>
 
-<script>
+<script setup>
 import { ref } from 'vue'
 import NotificationHistory from '../components/NotificationHistory.vue'
 import NotificationDetail from '../components/NotificationDetail.vue'
 
-export default {
-  name: 'History',
-  components: {
-    NotificationHistory,
-    NotificationDetail
-  },
-  setup() {
-    const selectedNotificationId = ref(null)
-    const isDetailOpen = ref(false)
+const selectedNotification = ref(null)
+const isDetailOpen = ref(false)
 
-    const showDetail = (notificationId) => {
-      selectedNotificationId.value = notificationId
-      isDetailOpen.value = true
-    }
+function showDetail(notification) {
+  selectedNotification.value = notification
+  isDetailOpen.value = true
+}
 
-    const closeDetail = () => {
-      isDetailOpen.value = false
-      // Delay clearing the ID to allow for exit animation
-      setTimeout(() => {
-        selectedNotificationId.value = null
-      }, 300)
-    }
-
-    return {
-      selectedNotificationId,
-      isDetailOpen,
-      showDetail,
-      closeDetail
-    }
-  }
+function closeDetail() {
+  isDetailOpen.value = false
+  selectedNotification.value = null
 }
 </script>
