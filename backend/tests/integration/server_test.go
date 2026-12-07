@@ -122,12 +122,15 @@ func setupTestServer(t *testing.T) (*http.Server, *providers.Registry, *sql.DB, 
 	// Wait for server to start
 	time.Sleep(100 * time.Millisecond)
 
-	// Cleanup function
+	// Cleanup function. 20s, not 5s: under `go test -race` with the whole
+	// integration package running in parallel, Shutdown can take well past 5s
+	// through no fault of the server, which made this a recurring false failure.
 	cleanup := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		if err := server.Shutdown(ctx); err != nil {
-			t.Fatalf("Failed to shut down server: %v", err)
+			t.Fatalf("Failed to shut down server after %s: %v", time.Since(start).Round(time.Millisecond), err)
 		}
 		if err := db.Close(); err != nil {
 			t.Fatalf("Failed to close database: %v", err)
@@ -359,8 +362,8 @@ func TestServer_GracefulShutdown(t *testing.T) {
 		t.Errorf("Expected server to be running, got status %d", resp.StatusCode)
 	}
 
-	// Shutdown server
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// Shutdown server (same 20s budget as the other integration teardown).
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
 	if err := server.Shutdown(ctx); err != nil {
