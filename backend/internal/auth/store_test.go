@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -129,6 +130,25 @@ func TestStoreReload(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestStoreIDsReturnsEnabledKeyIDs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), auth.KeyFileName)
+	writeKeyFile(t, path, keyFileContent(t,
+		auth.Key{ID: "a", Key: keyA, Enabled: true},
+		auth.Key{ID: "disabled", Key: disabledKey, Enabled: false},
+		auth.Key{ID: "b", Key: keyB, Enabled: true},
+	))
+
+	store := auth.NewStore(path, discardLogger())
+	if err := store.Reload(); err != nil {
+		t.Fatalf("Reload returned error: %v", err)
+	}
+
+	want := []string{"a", "b"}
+	if got := store.IDs(); !slices.Equal(got, want) {
+		t.Fatalf("IDs() = %v, want %v", got, want)
 	}
 }
 

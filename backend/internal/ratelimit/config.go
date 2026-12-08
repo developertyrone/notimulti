@@ -49,6 +49,13 @@ const (
 	MaxBurst = 1000
 )
 
+// IsRateLimitFile reports whether path names the rate limit file. The
+// comparison is by exact base name so provider configs with similar names are
+// still treated as providers.
+func IsRateLimitFile(path string) bool {
+	return filepath.Base(path) == FileName
+}
+
 // Limit configures one key-quota token bucket in requests per minute with an
 // explicit burst cap.
 type Limit struct {

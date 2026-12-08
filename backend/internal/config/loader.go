@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/developertyrone/notimulti/internal/auth"
+	"github.com/developertyrone/notimulti/internal/ratelimit"
 )
 
 // Loader handles loading provider configurations from files
@@ -38,9 +39,9 @@ func (l *Loader) LoadAll() ([]*ProviderConfig, error) {
 	var errors []error
 
 	for _, file := range files {
-		// api-keys.json lives in the same directory but is not a provider
-		// config; auth.Store loads it separately.
-		if auth.IsKeyFile(file) {
+		// api-keys.json and rate_limits.json live in the same directory but are
+		// not provider configs; auth.Store and ratelimit.Reloader load them.
+		if auth.IsKeyFile(file) || ratelimit.IsRateLimitFile(file) {
 			continue
 		}
 

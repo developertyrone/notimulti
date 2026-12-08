@@ -58,30 +58,59 @@ type bucket struct {
 // NewLimiter returns a limiter for the supplied key-quota configuration. A nil
 // clock falls back to RealClock.
 func NewLimiter(cfg APIConfig, clock Clock) *Limiter {
-	overrides := make(map[string]bucketLimit, len(cfg.Keys))
-	for subject, limit := range cfg.Keys {
-		overrides[subject] = bucketLimit{perMinute: limit.RequestsPerMinute, burst: limit.Burst}
-	}
-
-	return newLimiter(bucketLimit{
-		perMinute: cfg.Default.RequestsPerMinute,
-		burst:     cfg.Default.Burst,
-	}, overrides, clock)
+	return newLimiter(apiBucketLimit(cfg.Default), apiOverrides(cfg), clock)
 }
 
 // NewProviderLimiter returns a limiter for the supplied provider send-rate
 // configuration, one bucket per provider instance. A nil clock falls back to
 // RealClock.
 func NewProviderLimiter(cfg ProvidersConfig, clock Clock) *Limiter {
+	return newLimiter(providerBucketLimit(cfg.Default), providerOverrides(cfg), clock)
+}
+
+// ApplyAPIConfig replaces the key-quota configuration used for future checks.
+// Existing buckets keep their tokens and refill timestamp, so editing the
+// limits file does not hand every caller a fresh burst.
+func (l *Limiter) ApplyAPIConfig(cfg APIConfig) {
+	l.apply(apiBucketLimit(cfg.Default), apiOverrides(cfg))
+}
+
+// ApplyProvidersConfig replaces the provider send-rate configuration used for
+// future checks, preserving each provider's existing bucket state.
+func (l *Limiter) ApplyProvidersConfig(cfg ProvidersConfig) {
+	l.apply(providerBucketLimit(cfg.Default), providerOverrides(cfg))
+}
+
+func (l *Limiter) apply(defaultLimit bucketLimit, overrides map[string]bucketLimit) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.defaultLimit = defaultLimit
+	l.overrides = overrides
+}
+
+func apiBucketLimit(limit Limit) bucketLimit {
+	return bucketLimit{perMinute: limit.RequestsPerMinute, burst: limit.Burst}
+}
+
+func apiOverrides(cfg APIConfig) map[string]bucketLimit {
+	overrides := make(map[string]bucketLimit, len(cfg.Keys))
+	for subject, limit := range cfg.Keys {
+		overrides[subject] = apiBucketLimit(limit)
+	}
+	return overrides
+}
+
+func providerBucketLimit(limit SendLimit) bucketLimit {
+	return bucketLimit{perMinute: limit.SendsPerMinute, burst: limit.Burst}
+}
+
+func providerOverrides(cfg ProvidersConfig) map[string]bucketLimit {
 	overrides := make(map[string]bucketLimit, len(cfg.Instances))
 	for subject, limit := range cfg.Instances {
-		overrides[subject] = bucketLimit{perMinute: limit.SendsPerMinute, burst: limit.Burst}
+		overrides[subject] = providerBucketLimit(limit)
 	}
-
-	return newLimiter(bucketLimit{
-		perMinute: cfg.Default.SendsPerMinute,
-		burst:     cfg.Default.Burst,
-	}, overrides, clock)
+	return overrides
 }
 
 func newLimiter(defaultLimit bucketLimit, overrides map[string]bucketLimit, clock Clock) *Limiter {

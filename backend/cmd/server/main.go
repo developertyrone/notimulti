@@ -103,14 +103,6 @@ func main() {
 			"key_file", keyStore.Path())
 	}
 
-	// Both limits always have a value: a missing or invalid rate_limits.json
-	// falls back to the built-in defaults, so the server is protected out of
-	// the box.
-	rateLimits := ratelimit.LoadConfig(configDir, logger)
-	clock := ratelimit.RealClock{}
-	rateLimiter := ratelimit.NewLimiter(rateLimits.API, clock)
-	providerRateLimiter := ratelimit.NewProviderLimiter(rateLimits.Providers, clock)
-
 	loader := config.NewLoader(configDir)
 	configs, err := loader.LoadAll()
 	if err != nil {
@@ -189,6 +181,21 @@ func main() {
 
 	logger.Info("Provider registry initialized", "count", registry.Count())
 
+	// Both limits always have a value: the limiters start with the built-in
+	// defaults and rate_limits.json is applied on top, so a missing or invalid
+	// file still leaves the server protected. The reloader keeps the limiters
+	// live and is also wired to the watcher below.
+	clock := ratelimit.RealClock{}
+	rateLimiter := ratelimit.NewLimiter(ratelimit.DefaultAPIConfig(), clock)
+	providerRateLimiter := ratelimit.NewProviderLimiter(ratelimit.DefaultProvidersConfig(), clock)
+	rateLimitReloader := ratelimit.NewReloader(configDir, rateLimiter, providerRateLimiter, logger,
+		ratelimit.WithKnownKeys(keyStore.IDs),
+		ratelimit.WithKnownProviders(providerIDs(registry)),
+	)
+	// On startup an invalid file keeps the built-in defaults; the reloader logs
+	// the offending field and value at error and the server continues.
+	_ = rateLimitReloader.Reload()
+
 	// Start the delivery pipeline: persisted ids flow through a bounded queue
 	// into a fixed worker pool. Queue pressure degrades throughput, never
 	// acceptance; undelivered rows remain for the scheduler.
@@ -230,6 +237,7 @@ func main() {
 		os.Exit(1)
 	}
 	watcher.SetKeyReloader(keyStore)
+	watcher.SetRateLimitReloader(rateLimitReloader)
 	watcher.Start()
 	logger.Info("Configuration watcher started", "directory", configDir)
 
@@ -600,6 +608,20 @@ func statusRefreshSecondsFromEnv(logger *slog.Logger) int {
 	}
 
 	return seconds
+}
+
+// providerIDs returns the ids currently registered, for rate-limit override
+// validation. It is evaluated at reload time so providers added or removed by
+// the watcher are recognised.
+func providerIDs(registry *providers.Registry) func() []string {
+	return func() []string {
+		list := registry.List()
+		ids := make([]string, 0, len(list))
+		for _, provider := range list {
+			ids = append(ids, provider.GetID())
+		}
+		return ids
+	}
 }
 
 // Helper functions to parse type-specific configs

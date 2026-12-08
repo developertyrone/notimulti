@@ -12,6 +12,7 @@ import (
 
 	"github.com/developertyrone/notimulti/internal/auth"
 	"github.com/developertyrone/notimulti/internal/providers"
+	"github.com/developertyrone/notimulti/internal/ratelimit"
 	"github.com/fsnotify/fsnotify"
 )
 
@@ -20,19 +21,25 @@ type KeyReloader interface {
 	Reload() error
 }
 
+// RateLimitReloader reloads the rate limits after the limits file changes.
+type RateLimitReloader interface {
+	Reload() error
+}
+
 // Watcher watches configuration directory for changes
 type Watcher struct {
-	configDir   string
-	registry    *providers.Registry
-	loader      *Loader
-	factory     *providers.Factory
-	watcher     *fsnotify.Watcher
-	logger      *slog.Logger
-	debouncer   *debouncer
-	keyReloader KeyReloader
-	ctx         context.Context
-	cancel      context.CancelFunc
-	wg          sync.WaitGroup
+	configDir         string
+	registry          *providers.Registry
+	loader            *Loader
+	factory           *providers.Factory
+	watcher           *fsnotify.Watcher
+	logger            *slog.Logger
+	debouncer         *debouncer
+	keyReloader       KeyReloader
+	rateLimitReloader RateLimitReloader
+	ctx               context.Context
+	cancel            context.CancelFunc
+	wg                sync.WaitGroup
 }
 
 // debouncer handles debouncing of rapid file writes
@@ -113,6 +120,12 @@ func (w *Watcher) SetKeyReloader(reloader KeyReloader) {
 	w.keyReloader = reloader
 }
 
+// SetRateLimitReloader configures the reloader called when rate_limits.json
+// changes. It must be called before Start.
+func (w *Watcher) SetRateLimitReloader(reloader RateLimitReloader) {
+	w.rateLimitReloader = reloader
+}
+
 // Start begins watching for configuration changes
 func (w *Watcher) Start() {
 	w.wg.Add(1)
@@ -181,10 +194,14 @@ func (d *debouncer) debounce(path string) {
 
 // handleFileChange processes a file change after debouncing
 func (w *Watcher) handleFileChange(path string) {
-	// The key file lives in the same watched directory but is not a provider
-	// config; reload the key store instead of the provider registry.
+	// The key and limits files live in the same watched directory but are not
+	// provider configs; reload them instead of the provider registry.
 	if auth.IsKeyFile(path) {
 		w.handleKeyFileChange(path)
+		return
+	}
+	if ratelimit.IsRateLimitFile(path) {
+		w.handleRateLimitFileChange(path)
 		return
 	}
 
@@ -217,6 +234,23 @@ func (w *Watcher) handleKeyFileChange(path string) {
 	if err := w.keyReloader.Reload(); err != nil {
 		// The store preserves the last known-good keys and logs the error.
 		w.logger.Debug("API key reload failed",
+			"file", filepath.Base(path),
+			"error", err)
+	}
+}
+
+// handleRateLimitFileChange reloads the limits file. The reloader keeps the
+// last known-good limits and logs the cause when the file is malformed.
+func (w *Watcher) handleRateLimitFileChange(path string) {
+	if w.rateLimitReloader == nil {
+		w.logger.Debug("Rate limit file changed but no rate limit reloader is configured",
+			"file", filepath.Base(path))
+		return
+	}
+
+	if err := w.rateLimitReloader.Reload(); err != nil {
+		// The reloader preserves the previous limits and logs the error.
+		w.logger.Debug("Rate limit reload failed",
 			"file", filepath.Base(path),
 			"error", err)
 	}
