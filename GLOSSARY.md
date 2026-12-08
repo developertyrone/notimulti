@@ -57,3 +57,27 @@ The filesystem location the server reads provider configurations (and the key fi
 
 **Environment configuration**
 Server-level settings supplied as environment variables (port, database path, configuration directory, log level, auth-disabled mode). Distinct from provider configuration, which is per-provider file content.
+
+## Limits
+
+**Rate limit**
+A ceiling on how fast work is accepted or performed. This project applies two independent kinds: a **key quota** on API requests and a **provider send rate** on outbound deliveries.
+
+**Key quota**
+The maximum rate of API requests one API key may make. Exceeding it is refused with `429` and a `Retry-After` hint — the request does not happen, and nothing is queued.
+
+**Provider send rate**
+The maximum rate at which the server sends through one provider instance. Exceeding it is **not** an error: the notification is deferred to a later attempt, so a burst slows delivery instead of failing it. This protects the upstream channel (e.g. Telegram's per-bot limits) from being hit by a retry storm.
+
+**Token bucket**
+The mechanism behind both limits: a bucket of tokens that refills at a fixed rate up to a cap. A request or send spends one token; an empty bucket means "wait". The cap is the maximum burst.
+
+**Deferral**
+Rescheduling a queued notification to a later attempt because its provider has no token available. A deferral is not a failed attempt: it must not consume the retry budget, and the notification stays `pending`/`retrying` rather than `failed`.
+
+**Retry budget**
+The fixed number of delivery attempts a notification may consume before it is marked `failed`. Deferrals and rate limiting must never draw from it — only genuine delivery failures do.
+
+**Limit configuration**
+The `rate_limits.json` file in the configuration directory that carries both kinds of limit, per default and per key/provider override. Hot-reloaded like provider configuration; missing file means the built-in defaults apply.
+
