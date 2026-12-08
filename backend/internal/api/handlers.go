@@ -141,6 +141,12 @@ func HandleHealthCheck(version string) gin.HandlerFunc {
 // supplied, the list is built from the files (the source of truth) and the
 // registry cache, so disabled providers remain visible and can be re-enabled.
 func HandleGetProviders(registry *providers.Registry, readers ...ProviderConfigReader) gin.HandlerFunc {
+	return handleGetProviders(registry, nil, readers...)
+}
+
+// handleGetProviders is the router-facing variant that also reports each
+// instance's provider send budget.
+func handleGetProviders(registry *providers.Registry, rateLimiter ProviderRateLimitReporter, readers ...ProviderConfigReader) gin.HandlerFunc {
 	var reader ProviderConfigReader
 	if len(readers) > 0 {
 		reader = readers[0]
@@ -155,6 +161,7 @@ func HandleGetProviders(registry *providers.Registry, readers ...ProviderConfigR
 			for i, cached := range cachedList {
 				summary := gin.H{"id": cached.ID, "type": cached.Type}
 				addCachedProviderFields(summary, cached)
+				addProviderRateLimit(summary, cached.ID, rateLimiter)
 				response[i] = summary
 			}
 
@@ -202,6 +209,7 @@ func HandleGetProviders(registry *providers.Registry, readers ...ProviderConfigR
 			if message := registry.ConfigReloadError(cfg.ID); message != "" {
 				summary["reload_error"] = message
 			}
+			addProviderRateLimit(summary, cfg.ID, rateLimiter)
 
 			response = append(response, summary)
 		}
@@ -222,6 +230,7 @@ func HandleGetProviders(registry *providers.Registry, readers ...ProviderConfigR
 			if message := registry.ConfigReloadError(id); message != "" {
 				summary["reload_error"] = message
 			}
+			addProviderRateLimit(summary, cached.ID, rateLimiter)
 			response = append(response, summary)
 		}
 
@@ -253,6 +262,20 @@ func addCachedProviderFields(summary gin.H, cached providers.CachedProviderStatu
 	}
 	if !cached.CheckedAt.IsZero() {
 		summary["status_checked_at"] = cached.CheckedAt.Format(time.RFC3339)
+	}
+}
+
+// addProviderRateLimit reports the instance's configured send rate and current
+// allowance. Peek does not spend a token, so polling the list is free.
+func addProviderRateLimit(summary gin.H, providerID string, limiter ProviderRateLimitReporter) {
+	if limiter == nil {
+		return
+	}
+
+	decision := limiter.Peek(providerID)
+	summary["rate_limit"] = gin.H{
+		"sends_per_minute": decision.Limit,
+		"remaining":        decision.Remaining,
 	}
 }
 

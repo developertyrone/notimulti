@@ -276,6 +276,27 @@ func (r *Repository) MarkNotificationRetrying(ctx context.Context, id int64, nex
 	return affected == 1, nil
 }
 
+// DeferNotification reschedules an unfinished notification without spending an
+// attempt and without changing its status. Rate limiting is backpressure, not
+// a delivery failure: a pending row stays pending and a retrying row keeps its
+// prior error and attempt count. The boolean reports whether the row moved;
+// false means the row was already terminal or missing.
+func (r *Repository) DeferNotification(ctx context.Context, id int64, nextAttemptAt time.Time) (bool, error) {
+	result, err := r.db.ExecContext(ctx, `UPDATE notification_logs
+		SET next_attempt_at = ?
+		WHERE id = ? AND status IN (?, ?)`,
+		nextAttemptAt, id, StatusPending, StatusRetrying)
+	if err != nil {
+		return false, fmt.Errorf("defer notification %d: %w", id, err)
+	}
+
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("defer notification %d: rows affected: %w", id, err)
+	}
+	return affected == 1, nil
+}
+
 // dueScheduledQuery finds due rows for one status. It is executed once per
 // unfinished status on purpose: status IN (...) breaks the index ordering and
 // forces a temporary B-tree, while a single-status predicate is served by

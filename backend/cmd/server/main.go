@@ -103,10 +103,13 @@ func main() {
 			"key_file", keyStore.Path())
 	}
 
-	// The key quota always has a limit: a missing or invalid rate_limits.json
+	// Both limits always have a value: a missing or invalid rate_limits.json
 	// falls back to the built-in defaults, so the server is protected out of
 	// the box.
-	rateLimiter := ratelimit.NewLimiter(ratelimit.LoadAPIConfig(configDir, logger), ratelimit.RealClock{})
+	rateLimits := ratelimit.LoadConfig(configDir, logger)
+	clock := ratelimit.RealClock{}
+	rateLimiter := ratelimit.NewLimiter(rateLimits.API, clock)
+	providerRateLimiter := ratelimit.NewProviderLimiter(rateLimits.Providers, clock)
 
 	loader := config.NewLoader(configDir)
 	configs, err := loader.LoadAll()
@@ -193,9 +196,10 @@ func main() {
 	queueMaxAttempts := queueMaxAttemptsFromEnv(logger)
 	queueMaxAge := queueMaxAgeFromEnv(logger)
 	pipeline := delivery.NewPipeline(registry, repo, delivery.Options{
-		Workers:  queueWorkers,
-		Capacity: delivery.DefaultQueueCapacity,
-		Logger:   logger,
+		Workers:         queueWorkers,
+		Capacity:        delivery.DefaultQueueCapacity,
+		Logger:          logger,
+		SendRateLimiter: providerRateLimiter,
 		Retry: delivery.RetryPolicy{
 			MaxAttempts: queueMaxAttempts,
 			MaxAge:      queueMaxAge,
@@ -235,6 +239,7 @@ func main() {
 	router := api.SetupRouter(registry, repo, pipeline, Version, keyStore, authDisabled,
 		api.WithProviderWriter(providerWriter),
 		api.WithRateLimiter(rateLimiter),
+		api.WithProviderRateLimiter(providerRateLimiter),
 	)
 	api.ServeFrontendFromDisk(router, "./cmd/server/dist")
 

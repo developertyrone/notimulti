@@ -170,6 +170,140 @@ func TestLoadAPIConfigInvalidFileFallsBackToDefaultsAndLogs(t *testing.T) {
 	}
 }
 
+func TestLoadConfigProviderDefaults(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		write   bool
+	}{
+		{name: "missing file", write: false},
+		{name: "empty object", content: `{}`, write: true},
+		{
+			name:    "missing providers section",
+			content: `{"api":{"default":{"requests_per_minute":10,"burst":2}}}`,
+			write:   true,
+		},
+		{name: "missing providers default", content: `{"providers":{"instances":{}}}`, write: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tt.write {
+				writeRateLimitsFile(t, dir, tt.content)
+			}
+			logger, _ := rateLimitTestLogger()
+
+			cfg := ratelimit.LoadConfig(dir, logger)
+
+			want := ratelimit.DefaultProvidersConfig()
+			if cfg.Providers.Default != want.Default {
+				t.Fatalf("provider default = %+v, want %+v", cfg.Providers.Default, want.Default)
+			}
+			if len(cfg.Providers.Instances) != 0 {
+				t.Fatalf("provider overrides = %v, want none", cfg.Providers.Instances)
+			}
+		})
+	}
+}
+
+func TestLoadConfigReadsProviderOverrides(t *testing.T) {
+	dir := t.TempDir()
+	writeRateLimitsFile(t, dir, `{
+		"api": {
+			"default": {"requests_per_minute": 30, "burst": 5}
+		},
+		"providers": {
+			"default": {"sends_per_minute": 20, "burst": 8},
+			"instances": {"telegram-alerts": {"sends_per_minute": 5, "burst": 2}}
+		}
+	}`)
+	logger, _ := rateLimitTestLogger()
+
+	cfg := ratelimit.LoadConfig(dir, logger)
+
+	if got := cfg.Providers.Default.SendsPerMinute; got != 20 {
+		t.Fatalf("default sends_per_minute = %d, want 20", got)
+	}
+	if got := cfg.Providers.Default.Burst; got != 8 {
+		t.Fatalf("default send burst = %d, want 8", got)
+	}
+	override, ok := cfg.Providers.Instances["telegram-alerts"]
+	if !ok {
+		t.Fatalf("provider override telegram-alerts missing: %v", cfg.Providers.Instances)
+	}
+	if override.SendsPerMinute != 5 || override.Burst != 2 {
+		t.Fatalf("telegram-alerts override = %+v, want 5/min burst 2", override)
+	}
+}
+
+func TestLoadConfigRejectsWholeFileOnInvalidProviderLimit(t *testing.T) {
+	tests := []struct {
+		name      string
+		content   string
+		wantField string
+		wantValue int
+	}{
+		{
+			name:      "sends per minute zero",
+			content:   `{"providers":{"default":{"sends_per_minute":0,"burst":10}}}`,
+			wantField: "providers.default.sends_per_minute",
+			wantValue: 0,
+		},
+		{
+			name:      "sends per minute above maximum",
+			content:   `{"providers":{"default":{"sends_per_minute":6001,"burst":10}}}`,
+			wantField: "providers.default.sends_per_minute",
+			wantValue: 6001,
+		},
+		{
+			name:      "instance burst below minimum",
+			content:   `{"providers":{"instances":{"telegram-alerts":{"sends_per_minute":5,"burst":0}}}}`,
+			wantField: "providers.instances.telegram-alerts.burst",
+			wantValue: 0,
+		},
+		{
+			name: "invalid providers reject a valid api section too",
+			content: `{"api":{"default":{"requests_per_minute":10,"burst":2}},` +
+				`"providers":{"default":{"sends_per_minute":5,"burst":1001}}}`,
+			wantField: "providers.default.burst",
+			wantValue: 1001,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeRateLimitsFile(t, dir, tt.content)
+			logger, logs := rateLimitTestLogger()
+
+			cfg := ratelimit.LoadConfig(dir, logger)
+
+			defaultAPI := ratelimit.DefaultAPIConfig()
+			if cfg.API.Default != defaultAPI.Default {
+				t.Fatalf("api default = %+v, want %+v after a whole-file rejection",
+					cfg.API.Default, defaultAPI.Default)
+			}
+			defaultProviders := ratelimit.DefaultProvidersConfig()
+			if cfg.Providers.Default != defaultProviders.Default {
+				t.Fatalf("provider default = %+v, want %+v after an invalid file",
+					cfg.Providers.Default, defaultProviders.Default)
+			}
+
+			output := logs.String()
+			if !strings.Contains(output, `"level":"ERROR"`) {
+				t.Fatalf("invalid file did not log at error level: %s", output)
+			}
+			if !strings.Contains(output, fmt.Sprintf(`"field":%q`, tt.wantField)) {
+				t.Fatalf("log output does not name field %q: %s", tt.wantField, output)
+			}
+			if !strings.Contains(output, fmt.Sprintf(`"value":%d`, tt.wantValue)) {
+				t.Fatalf("log output does not name value %d: %s", tt.wantValue, output)
+			}
+		})
+	}
+}
+
 func TestParseAPIConfigRejectsOutOfRangeLimit(t *testing.T) {
 	tests := []struct {
 		name      string

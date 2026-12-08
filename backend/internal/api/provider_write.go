@@ -31,8 +31,9 @@ type ProviderConfigReader interface {
 type RouterOption func(*routerConfig)
 
 type routerConfig struct {
-	providerWriter ProviderConfigWriter
-	rateLimiter    *ratelimit.Limiter
+	providerWriter      ProviderConfigWriter
+	rateLimiter         *ratelimit.Limiter
+	providerRateLimiter *ratelimit.Limiter
 }
 
 // WithProviderWriter enables the admin-gated provider write routes.

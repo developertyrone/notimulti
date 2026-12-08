@@ -27,6 +27,20 @@ func WithRateLimiter(limiter *ratelimit.Limiter) RouterOption {
 	}
 }
 
+// WithProviderRateLimiter exposes each provider instance's configured send
+// rate and remaining allowance in the provider read API.
+func WithProviderRateLimiter(limiter *ratelimit.Limiter) RouterOption {
+	return func(cfg *routerConfig) {
+		cfg.providerRateLimiter = limiter
+	}
+}
+
+// ProviderRateLimitReporter reports a provider's send budget without spending
+// a token. It is satisfied by *ratelimit.Limiter.
+type ProviderRateLimitReporter interface {
+	Peek(providerID string) ratelimit.Decision
+}
+
 // RateLimitMiddleware refuses a request whose key has exhausted its bucket,
 // before any handler runs. Health, readiness, docs and the OpenAPI contract are
 // exempt, as are static assets (which never enter the /api/v1 group).
