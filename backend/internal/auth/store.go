@@ -48,11 +48,12 @@ func (s *Store) Count() int {
 	return len(s.keys)
 }
 
-// Authority reports whether candidate matches any enabled key and whether the
-// matched key carries admin authority. Every enabled key is compared with a
-// constant-time comparison; there is no early exit. A send-only key is valid
-// but not admin.
-func (s *Store) Authority(candidate string) (valid, admin bool) {
+// Identify resolves candidate to the id and authority of the enabled key it
+// matches. The id is the quota subject used by rate limiting. Every enabled
+// key is compared with a constant-time comparison; there is no early exit. A
+// send-only key is valid but not admin. Unknown, disabled, and empty
+// candidates resolve to no id and no authority.
+func (s *Store) Identify(candidate string) (id string, valid, admin bool) {
 	s.mu.RLock()
 	keys := s.keys
 	s.mu.RUnlock()
@@ -61,12 +62,22 @@ func (s *Store) Authority(candidate string) (valid, admin bool) {
 	var adminMatched int
 	for i := range keys {
 		equal := subtle.ConstantTimeCompare([]byte(keys[i].Key), []byte(candidate))
+		if equal == 1 {
+			id = keys[i].ID
+		}
 		matched |= equal
 		if keys[i].Admin {
 			adminMatched |= equal
 		}
 	}
-	return matched == 1, adminMatched == 1
+	return id, matched == 1, adminMatched == 1
+}
+
+// Authority reports whether candidate matches any enabled key and whether the
+// matched key carries admin authority.
+func (s *Store) Authority(candidate string) (valid, admin bool) {
+	_, valid, admin = s.Identify(candidate)
+	return valid, admin
 }
 
 // Valid reports whether candidate matches any enabled key.

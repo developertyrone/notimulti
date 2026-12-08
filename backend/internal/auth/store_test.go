@@ -214,6 +214,76 @@ func TestStoreAuthority(t *testing.T) {
 	}
 }
 
+func TestStoreIdentify(t *testing.T) {
+	tests := []struct {
+		name      string
+		content   string
+		key       string
+		wantID    string
+		wantValid bool
+		wantAdmin bool
+	}{
+		{
+			name: "enabled key resolves to its id",
+			content: keyFileContent(t,
+				auth.Key{ID: "ainews-cron", Key: keyA, Enabled: true},
+			),
+			key:       keyA,
+			wantID:    "ainews-cron",
+			wantValid: true,
+		},
+		{
+			name: "admin key resolves to its id and authority",
+			content: keyFileContent(t,
+				auth.Key{ID: "operator", Key: keyA, Enabled: true, Admin: true},
+			),
+			key:       keyA,
+			wantID:    "operator",
+			wantValid: true,
+			wantAdmin: true,
+		},
+		{
+			name: "disabled key resolves to no id",
+			content: keyFileContent(t,
+				auth.Key{ID: "disabled", Key: keyA, Enabled: false},
+			),
+			key:       keyA,
+			wantValid: false,
+		},
+		{
+			name: "unknown key resolves to no id",
+			content: keyFileContent(t,
+				auth.Key{ID: "known", Key: keyA, Enabled: true},
+			),
+			key:       keyB,
+			wantValid: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), auth.KeyFileName)
+			writeKeyFile(t, path, tt.content)
+
+			store := auth.NewStore(path, discardLogger())
+			if err := store.Reload(); err != nil {
+				t.Fatalf("Reload returned error: %v", err)
+			}
+
+			id, valid, admin := store.Identify(tt.key)
+			if valid != tt.wantValid {
+				t.Fatalf("Identify(%q) valid = %v, want %v", tt.key, valid, tt.wantValid)
+			}
+			if id != tt.wantID {
+				t.Fatalf("Identify(%q) id = %q, want %q", tt.key, id, tt.wantID)
+			}
+			if admin != tt.wantAdmin {
+				t.Fatalf("Identify(%q) admin = %v, want %v", tt.key, admin, tt.wantAdmin)
+			}
+		})
+	}
+}
+
 func TestStoreMissingFileFailsClosed(t *testing.T) {
 	path := filepath.Join(t.TempDir(), auth.KeyFileName)
 	logger, logs := newBufferLogger()

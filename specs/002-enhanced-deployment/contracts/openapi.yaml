@@ -227,6 +227,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '503':
@@ -312,6 +314,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '503':
@@ -345,6 +349,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '503':
@@ -385,6 +391,8 @@ paths:
                     status_checked_at: "2025-11-03T09:30:15Z"
                     last_test_at: null
                     last_test_status: null
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '503':
@@ -418,6 +426,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '503':
@@ -455,19 +465,36 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '429':
-          description: Too many test requests (rate limited)
+          description: |
+            The caller's key quota is exhausted (the request is refused before
+            the handler runs), or this provider was tested within its
+            ten-second cooldown. `Retry-After` carries the wait in whole
+            seconds.
           headers:
             Retry-After:
+              description: Whole seconds to wait before retrying (minimum 1)
               schema:
                 type: integer
-              description: Seconds to wait before retrying
+                minimum: 1
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
-              example:
-                code: "RATE_LIMITED"
-                message: "Provider test already in progress or tested recently. Please wait."
+                oneOf:
+                  - $ref: '#/components/schemas/RateLimitError'
+                  - $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                quotaExceeded:
+                  value:
+                    error: "rate limit exceeded"
+                    retry_after_seconds: 2
+                testCooldown:
+                  value:
+                    code: "RATE_LIMITED"
+                    message: "Provider test already in progress or tested recently. Please wait."
         '401':
           $ref: '#/components/responses/Unauthorized'
         '503':
@@ -785,7 +812,57 @@ components:
           description: Human-readable error message
           example: "invalid or missing API key"
 
+    RateLimitError:
+      type: object
+      required:
+        - error
+        - retry_after_seconds
+      properties:
+        error:
+          type: string
+          description: Fixed message for an exhausted key quota
+          example: "rate limit exceeded"
+        retry_after_seconds:
+          type: integer
+          minimum: 1
+          description: Whole seconds to wait before retrying
+
+  headers:
+    RateLimitLimit:
+      description: Configured requests per minute for the calling key
+      schema:
+        type: integer
+        example: 60
+    RateLimitRemaining:
+      description: Whole requests remaining in the calling key's bucket
+      schema:
+        type: integer
+        example: 9
+
   responses:
+    RateLimited:
+      description: |
+        The calling key's request quota is exhausted. The request was refused
+        before the handler ran; nothing was queued or persisted. Limits are per
+        server process.
+      headers:
+        Retry-After:
+          description: Whole seconds to wait before retrying (minimum 1)
+          schema:
+            type: integer
+            minimum: 1
+            example: 2
+        X-RateLimit-Limit:
+          $ref: '#/components/headers/RateLimitLimit'
+        X-RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimitRemaining'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RateLimitError'
+          example:
+            error: "rate limit exceeded"
+            retry_after_seconds: 2
     Unauthorized:
       description: The X-API-Key header is missing or does not match an enabled key
       headers:

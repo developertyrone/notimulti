@@ -19,6 +19,7 @@ import (
 	"github.com/developertyrone/notimulti/internal/delivery"
 	"github.com/developertyrone/notimulti/internal/logging"
 	"github.com/developertyrone/notimulti/internal/providers"
+	"github.com/developertyrone/notimulti/internal/ratelimit"
 	"github.com/developertyrone/notimulti/internal/storage"
 	"github.com/joho/godotenv"
 )
@@ -101,6 +102,11 @@ func main() {
 		logger.Error("No API keys configured; gated API requests will be refused with 503 until a key is added or AUTH_DISABLED=true",
 			"key_file", keyStore.Path())
 	}
+
+	// The key quota always has a limit: a missing or invalid rate_limits.json
+	// falls back to the built-in defaults, so the server is protected out of
+	// the box.
+	rateLimiter := ratelimit.NewLimiter(ratelimit.LoadAPIConfig(configDir, logger), ratelimit.RealClock{})
 
 	loader := config.NewLoader(configDir)
 	configs, err := loader.LoadAll()
@@ -226,7 +232,10 @@ func main() {
 	// Setup API router and serve frontend from built assets (copied into /app/cmd/server/dist).
 	// Provider writes go through the watched config directory, like hand edits.
 	providerWriter := config.NewWriter(configDir)
-	router := api.SetupRouter(registry, repo, pipeline, Version, keyStore, authDisabled, api.WithProviderWriter(providerWriter))
+	router := api.SetupRouter(registry, repo, pipeline, Version, keyStore, authDisabled,
+		api.WithProviderWriter(providerWriter),
+		api.WithRateLimiter(rateLimiter),
+	)
 	api.ServeFrontendFromDisk(router, "./cmd/server/dist")
 
 	// Get server port
