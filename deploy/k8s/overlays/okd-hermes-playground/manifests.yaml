@@ -52,7 +52,7 @@ spec:
       # provides sh and cp.
       initContainers:
       - name: seed-configs
-        image: docker.io/developertyrone/notimulti:1.0.34
+        image: docker.io/developertyrone/notimulti:1.0.40
         imagePullPolicy: IfNotPresent
         command: ["sh", "-c", "cp -n /seed/* /app/configs/ 2>/dev/null; true"]
         securityContext:
@@ -63,7 +63,7 @@ spec:
         - {name: config, mountPath: /app/configs}
       containers:
       - name: notimulti
-        image: docker.io/developertyrone/notimulti:1.0.34
+        image: docker.io/developertyrone/notimulti:1.0.40
         imagePullPolicy: IfNotPresent
         # Bypass /entrypoint.sh, which su-execs to UID 1000 and is rejected
         # by restricted-v2 (setgroups: Operation not permitted).
