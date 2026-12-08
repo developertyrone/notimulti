@@ -53,6 +53,9 @@ func SetupRouter(registry *providers.Registry, repo *storage.Repository, queue N
 	// probes and docs paths exempted inside the middleware.
 	v1 := router.Group("/api/v1")
 	v1.Use(APIKeyAuthMiddleware(keyStore, authDisabled))
+	if options.rateLimiter != nil {
+		v1.Use(RateLimitMiddleware(options.rateLimiter))
+	}
 	{
 		// Notification endpoints
 		v1.POST("/notifications", HandleSendNotification(registry, repo, queue))

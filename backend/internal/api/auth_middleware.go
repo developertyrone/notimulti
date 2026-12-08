@@ -24,7 +24,7 @@ const (
 // APIKeyStore is the slice of the auth key store the middleware needs.
 type APIKeyStore interface {
 	Count() int
-	Authority(key string) (valid, admin bool)
+	Identify(key string) (id string, valid, admin bool)
 }
 
 // APIKeyAuthMiddleware requires a valid X-API-Key on every request except
@@ -41,6 +41,7 @@ func APIKeyAuthMiddleware(store APIKeyStore, disabled bool) gin.HandlerFunc {
 
 		if disabled {
 			c.Set(apiKeyAdminContextKey, true)
+			c.Set(apiKeySubjectContextKey, AnonymousSubject)
 			c.Next()
 			return
 		}
@@ -53,9 +54,9 @@ func APIKeyAuthMiddleware(store APIKeyStore, disabled bool) gin.HandlerFunc {
 		}
 
 		presented := c.GetHeader(APIKeyHeader)
-		valid, admin := false, false
+		subject, valid, admin := "", false, false
 		if presented != "" {
-			valid, admin = store.Authority(presented)
+			subject, valid, admin = store.Identify(presented)
 		}
 		if !valid {
 			reason := "invalid"
@@ -78,6 +79,7 @@ func APIKeyAuthMiddleware(store APIKeyStore, disabled bool) gin.HandlerFunc {
 		}
 
 		c.Set(apiKeyAdminContextKey, admin)
+		c.Set(apiKeySubjectContextKey, subject)
 		c.Next()
 	}
 }

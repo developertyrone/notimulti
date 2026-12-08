@@ -7,6 +7,7 @@ import (
 
 	"github.com/developertyrone/notimulti/internal/config"
 	"github.com/developertyrone/notimulti/internal/logging"
+	"github.com/developertyrone/notimulti/internal/ratelimit"
 	"github.com/gin-gonic/gin"
 )
 
@@ -31,6 +32,7 @@ type RouterOption func(*routerConfig)
 
 type routerConfig struct {
 	providerWriter ProviderConfigWriter
+	rateLimiter    *ratelimit.Limiter
 }
 
 // WithProviderWriter enables the admin-gated provider write routes.
