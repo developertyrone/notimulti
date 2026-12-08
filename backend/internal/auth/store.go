@@ -48,6 +48,20 @@ func (s *Store) Count() int {
 	return len(s.keys)
 }
 
+// IDs returns the ids of the enabled keys currently loaded, in file order. It
+// lets rate-limit validation report overrides that name a key which does not
+// exist without exposing any key material.
+func (s *Store) IDs() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	ids := make([]string, 0, len(s.keys))
+	for _, key := range s.keys {
+		ids = append(ids, key.ID)
+	}
+	return ids
+}
+
 // Identify resolves candidate to the id and authority of the enabled key it
 // matches. The id is the quota subject used by rate limiting. Every enabled
 // key is compared with a constant-time comparison; there is no early exit. A
