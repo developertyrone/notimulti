@@ -89,6 +89,35 @@ func TestHandleGetNotificationHistoryResponses(t *testing.T) {
 	})
 }
 
+// A history query that matches no rows must serialise as [], not null, so
+// clients can treat notifications as an array without special-casing.
+func TestHandleGetNotificationHistoryEmptyResultIsArray(t *testing.T) {
+	repo, db := setupTestRepository(t)
+	defer closeSQLDB(t, db)
+
+	handler := api.HandleGetNotificationHistory(repo)
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/notifications/history", nil)
+
+	handler(c)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+
+	var body struct {
+		Notifications json.RawMessage `json:"notifications"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("failed to parse response: %v", err)
+	}
+	if got := string(body.Notifications); got != "[]" {
+		t.Fatalf("expected empty notifications array, got %s", got)
+	}
+}
+
 func TestHandleGetNotificationDetail(t *testing.T) {
 	repo, db := setupTestRepository(t)
 	defer closeSQLDB(t, db)
