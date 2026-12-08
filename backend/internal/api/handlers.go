@@ -382,6 +382,10 @@ func HandleGetNotificationHistory(repo *storage.Repository) gin.HandlerFunc {
 			})
 			return
 		}
+		// A nil slice marshals to null; the API always returns an array.
+		if notifications == nil {
+			notifications = []storage.NotificationLogEntry{}
+		}
 
 		// Build response
 		response := gin.H{

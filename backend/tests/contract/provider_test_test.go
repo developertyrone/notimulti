@@ -8,7 +8,7 @@ import (
 
 func TestPostProviderTest_Success(t *testing.T) {
 	t.Skip("TODO: T046 - Implement POST /providers/:id/test success test after handler is implemented")
-	
+
 	// This test will verify:
 	// 1. Setup test provider in registry (use Email provider to avoid external API dependency)
 	// 2. Send POST /api/v1/providers/:id/test request
@@ -16,7 +16,7 @@ func TestPostProviderTest_Success(t *testing.T) {
 	// 4. Parse response JSON
 	// 5. Verify response structure has: result, tested_at, message fields
 	// 6. Verify result is either "success" or "failed"
-	// 
+	//
 	// Example implementation:
 	// registry := providers.NewRegistry()
 	// emailConfig := &providers.EmailConfig{...}
@@ -32,7 +32,7 @@ func TestPostProviderTest_Success(t *testing.T) {
 
 func TestPostProviderTest_ProviderNotFound(t *testing.T) {
 	t.Skip("TODO: T046 - Implement POST /providers/:id/test 404 test after handler is implemented")
-	
+
 	// This test will verify:
 	// 1. Setup empty registry (no providers configured)
 	// 2. Send POST /api/v1/providers/non-existent/test request
@@ -40,7 +40,7 @@ func TestPostProviderTest_ProviderNotFound(t *testing.T) {
 	// 4. Parse error response JSON
 	// 5. Verify error response has: code, message fields
 	// 6. Verify code is "PROVIDER_NOT_FOUND" or similar
-	// 
+	//
 	// Example implementation:
 	// registry := providers.NewRegistry() // empty registry
 	// router := api.SetupRouter(registry, nil, nil, "dev")
@@ -53,13 +53,13 @@ func TestPostProviderTest_ProviderNotFound(t *testing.T) {
 
 func TestPostProviderTest_RateLimited(t *testing.T) {
 	t.Skip("TODO: T046 - Implement rate limiting test once rate limiting is implemented")
-	
+
 	// This test will verify that:
 	// 1. First test request succeeds
 	// 2. Immediate second test request returns 429
 	// 3. Response includes Retry-After header
 	// 4. Error response includes RATE_LIMITED code
-	// 
+	//
 	// Implementation approach:
 	// - Setup provider in registry
 	// - Send first test request (should succeed)
@@ -71,15 +71,15 @@ func TestPostProviderTest_RateLimited(t *testing.T) {
 
 func TestPostProviderTest_ResponseTime(t *testing.T) {
 	t.Skip("TODO: T046 - Implement POST /providers/:id/test response time test after handler is implemented")
-	
+
 	// This test verifies NFR requirement: provider test completes within 10 seconds
-	// 
+	//
 	// 1. Setup test provider in registry
 	// 2. Record start time
 	// 3. Send POST /api/v1/providers/:id/test request
 	// 4. Measure duration from start to response
 	// 5. Verify duration < 10 seconds
-	// 
+	//
 	// Example implementation:
 	// registry := providers.NewRegistry()
 	// emailConfig := &providers.EmailConfig{...}
