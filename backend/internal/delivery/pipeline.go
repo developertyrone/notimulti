@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/developertyrone/notimulti/internal/providers"
+	"github.com/developertyrone/notimulti/internal/ratelimit"
 	"github.com/developertyrone/notimulti/internal/storage"
 )
 
@@ -21,6 +22,13 @@ type ProviderRegistry interface {
 	Get(id string) (providers.Provider, error)
 }
 
+// SendRateLimiter grants one send token per provider instance. Allow spends a
+// token when one is available; otherwise the returned RetryAfter says when the
+// bucket will have refilled.
+type SendRateLimiter interface {
+	Allow(providerID string) ratelimit.Decision
+}
+
 // NotificationStore is the persistence surface the delivery workers need.
 type NotificationStore interface {
 	GetNotificationByID(ctx context.Context, id int) (*storage.NotificationLogEntry, error)
@@ -28,6 +36,7 @@ type NotificationStore interface {
 	MarkNotificationFailed(ctx context.Context, id int64, errorMessage string) (bool, error)
 	MarkNotificationFailedBeforeSend(ctx context.Context, id int64, errorMessage string) (bool, error)
 	MarkNotificationRetrying(ctx context.Context, id int64, nextAttemptAt time.Time, errorMessage string) (bool, error)
+	DeferNotification(ctx context.Context, id int64, nextAttemptAt time.Time) (bool, error)
 	DueNotificationIDs(ctx context.Context, now, createdAfter time.Time, limit int) ([]int64, error)
 	ExpireUnfinishedNotifications(ctx context.Context, cutoff time.Time, reason string, excludeIDs []int64) (int64, error)
 }
@@ -48,6 +57,9 @@ type Options struct {
 	// SchedulerTick overrides the interval with an explicit tick channel,
 	// letting tests drive scans deterministically. Nil uses a ticker.
 	SchedulerTick <-chan time.Time
+	// SendRateLimiter bounds sends per provider instance. Nil disables the
+	// provider bucket.
+	SendRateLimiter SendRateLimiter
 }
 
 // Pipeline couples a bounded queue with a fixed worker pool and a due-scan
@@ -64,6 +76,7 @@ type Pipeline struct {
 	policy   RetryPolicy
 	interval time.Duration
 	tick     <-chan time.Time
+	limiter  SendRateLimiter
 
 	inflightMu sync.Mutex
 	inflight   map[int64]struct{}
@@ -110,6 +123,7 @@ func NewPipeline(registry ProviderRegistry, store NotificationStore, opts Option
 		policy:   opts.Retry.Normalized(),
 		interval: interval,
 		tick:     opts.SchedulerTick,
+		limiter:  opts.SendRateLimiter,
 	}
 }
 
@@ -316,6 +330,17 @@ func (p *Pipeline) deliver(ctx context.Context, id int64) {
 		return
 	}
 
+	// The send-rate token is spent only when the send is actually attempted, so
+	// a provider that fails on its own still consumes both a token and an
+	// attempt: the two budgets are independent.
+	if p.limiter != nil {
+		decision := p.limiter.Allow(entry.ProviderID)
+		if !decision.Allowed {
+			p.deferNotification(ctx, logger, entry, decision)
+			return
+		}
+	}
+
 	// Providers apply their own configured timeout to the single send attempt.
 	sendErr := provider.Send(ctx, notification)
 	if sendErr == nil {
@@ -386,6 +411,37 @@ func (p *Pipeline) handleSendFailure(ctx context.Context, logger *slog.Logger, e
 		"attempt", attemptsMade,
 		"next_attempt_at", nextAttemptAt,
 		"error", sendErr)
+}
+
+// deferNotification reschedules a notification whose provider bucket is empty.
+// It deliberately leaves attempts and status untouched: rate limiting is
+// backpressure, not a delivery failure, and a deferral must never consume the
+// retry budget.
+func (p *Pipeline) deferNotification(ctx context.Context, logger *slog.Logger, entry *storage.NotificationLogEntry, decision ratelimit.Decision) {
+	wait := decision.RetryAfter
+	if wait < time.Second {
+		wait = time.Second
+	}
+	nextAttemptAt := p.clock.Now().Add(wait)
+
+	applied, err := p.store.DeferNotification(ctx, int64(entry.ID), nextAttemptAt)
+	if err != nil {
+		logger.Error("failed to record provider send rate deferral",
+			"provider_id", entry.ProviderID,
+			"error", err)
+		return
+	}
+	if !applied {
+		logger.Warn("deferral transition lost; notification was already terminal",
+			"provider_id", entry.ProviderID)
+		return
+	}
+
+	logger.Info("notification deferred by provider send rate limit",
+		"provider_id", entry.ProviderID,
+		"sends_per_minute", decision.Limit,
+		"wait", wait.String(),
+		"next_attempt_at", nextAttemptAt)
 }
 
 // markFailedBeforeSend records a terminal failure for a row whose send never

@@ -367,6 +367,99 @@ func TestExpireUnfinishedNotificationsExcludesInFlightIDs(t *testing.T) {
 	}
 }
 
+func TestDeferNotificationReschedulesWithoutSpendingAttempt(t *testing.T) {
+	tests := []struct {
+		name         string
+		status       string
+		attempts     int
+		errorMessage string
+	}{
+		{name: "pending row", status: storage.StatusPending, attempts: 0},
+		{
+			name:         "retrying row keeps its prior failure",
+			status:       storage.StatusRetrying,
+			attempts:     2,
+			errorMessage: "previous failure",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo, db := setupTestRepository(t)
+			defer closeSQLDB(t, db)
+
+			base := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+			id := insertScheduledRow(t, db, repo, tt.status, base.Add(-time.Minute), tt.attempts, timePtr(base))
+			if tt.errorMessage != "" {
+				if _, err := db.Exec(`UPDATE notification_logs SET error_message = ? WHERE id = ?`,
+					tt.errorMessage, id); err != nil {
+					t.Fatalf("seed error_message: %v", err)
+				}
+			}
+
+			nextAttempt := base.Add(30 * time.Second)
+			applied, err := repo.DeferNotification(context.Background(), id, nextAttempt)
+			if err != nil {
+				t.Fatalf("DeferNotification: %v", err)
+			}
+			if !applied {
+				t.Fatal("DeferNotification reported no rows affected for an unfinished row")
+			}
+
+			entry, err := repo.GetNotificationByID(context.Background(), int(id))
+			if err != nil {
+				t.Fatalf("GetNotificationByID: %v", err)
+			}
+			if entry.Status != tt.status {
+				t.Errorf("status = %q, want %q: a deferral must not change the status", entry.Status, tt.status)
+			}
+			if entry.Attempts != tt.attempts {
+				t.Errorf("attempts = %d, want %d: a deferral must not spend an attempt", entry.Attempts, tt.attempts)
+			}
+			if entry.ErrorMessage.String != tt.errorMessage {
+				t.Errorf("error_message = %q, want %q", entry.ErrorMessage.String, tt.errorMessage)
+			}
+			if entry.DeliveredAt.Valid {
+				t.Errorf("delivered_at = %+v, want NULL", entry.DeliveredAt)
+			}
+			gotNext := scanNextAttemptAt(t, db, id)
+			if !gotNext.Valid {
+				t.Fatal("next_attempt_at is NULL, want the deferred time")
+			}
+			if !gotNext.Time.Equal(nextAttempt) {
+				t.Errorf("next_attempt_at = %s, want %s", gotNext.Time, nextAttempt)
+			}
+		})
+	}
+}
+
+func TestDeferNotificationRejectsTerminalRows(t *testing.T) {
+	repo, db := setupTestRepository(t)
+	defer closeSQLDB(t, db)
+
+	base := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	for _, status := range []string{storage.StatusSent, storage.StatusFailed} {
+		t.Run(status, func(t *testing.T) {
+			id := insertScheduledRow(t, db, repo, status, base.Add(-time.Minute), 1, nil)
+			applied, err := repo.DeferNotification(context.Background(), id, base.Add(time.Minute))
+			if err != nil {
+				t.Fatalf("DeferNotification: %v", err)
+			}
+			if applied {
+				t.Fatalf("DeferNotification reported rows affected for a %s row", status)
+			}
+
+			entry, err := repo.GetNotificationByID(context.Background(), int(id))
+			if err != nil {
+				t.Fatalf("GetNotificationByID: %v", err)
+			}
+			if entry.NextAttemptAt.Valid {
+				t.Errorf("next_attempt_at = %+v, want unchanged NULL on a terminal row", entry.NextAttemptAt)
+			}
+		})
+	}
+}
+
 func timePtr(t time.Time) *time.Time {
 	return &t
 }

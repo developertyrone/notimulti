@@ -38,6 +38,13 @@ func SetupRouter(registry *providers.Registry, repo *storage.Repository, queue N
 		}
 	}
 
+	// Keep the reporter interface nil when no provider limiter is configured:
+	// a typed nil *ratelimit.Limiter in the interface would still call Peek.
+	var providerRateLimiter ProviderRateLimitReporter
+	if options.providerRateLimiter != nil {
+		providerRateLimiter = options.providerRateLimiter
+	}
+
 	router := gin.New()
 
 	// Add recovery middleware to handle panics
@@ -71,7 +78,7 @@ func SetupRouter(registry *providers.Registry, repo *storage.Repository, queue N
 		v1.GET("/ready", HandleReadinessCheck(registry, repo))
 
 		// Provider endpoints
-		v1.GET("/providers", HandleGetProviders(registry, providerReader))
+		v1.GET("/providers", handleGetProviders(registry, providerRateLimiter, providerReader))
 		v1.GET("/providers/:id", HandleGetProvider(registry, providerReader))
 		v1.POST("/providers/:id/test", HandleTestProvider(registry, repo))
 		if options.providerWriter != nil {
