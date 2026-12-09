@@ -16,6 +16,30 @@ type keyFile struct {
 	Keys []Key `json:"keys"`
 }
 
+// ParseKeyFile decodes an api-keys.json payload and returns every entry as
+// written, including disabled entries and entries with an empty key. Callers
+// that need the usable keys must filter with EnabledKeys.
+func ParseKeyFile(data []byte) ([]Key, error) {
+	var file keyFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		return nil, fmt.Errorf("parse API key file: %w", err)
+	}
+	return file.Keys, nil
+}
+
+// EnabledKeys returns the entries that can authenticate a request: enabled
+// and carrying a non-empty key, in file order.
+func EnabledKeys(keys []Key) []Key {
+	enabled := make([]Key, 0, len(keys))
+	for _, key := range keys {
+		if !key.Enabled || key.Key == "" {
+			continue
+		}
+		enabled = append(enabled, key)
+	}
+	return enabled
+}
+
 // Store holds the currently enabled API keys and reloads them from disk.
 // A Store is safe for concurrent use: reloads replace an immutable snapshot
 // while request goroutines read it.
@@ -120,16 +144,16 @@ func (s *Store) Reload() error {
 		return fmt.Errorf("read API key file %s: %w", s.path, err)
 	}
 
-	var file keyFile
-	if err := json.Unmarshal(data, &file); err != nil {
+	keys, err := ParseKeyFile(data)
+	if err != nil {
 		s.logger.Error("Failed to parse API key file; keeping last known-good keys",
 			"key_file", s.path,
 			"error", err)
 		return fmt.Errorf("parse API key file %s: %w", s.path, err)
 	}
 
-	enabled := make([]Key, 0, len(file.Keys))
-	for _, key := range file.Keys {
+	enabled := make([]Key, 0, len(keys))
+	for _, key := range keys {
 		if !key.Enabled {
 			continue
 		}

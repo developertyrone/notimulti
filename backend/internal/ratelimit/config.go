@@ -16,9 +16,14 @@ import (
 )
 
 const (
-	// FileName is the fixed name of the rate limit file inside CONFIG_DIR.
+	// FileName is the canonical name of the rate limit file inside CONFIG_DIR.
 	// The provider config loader must skip it because it globs *.json.
-	FileName = "rate_limits.json"
+	FileName = "rate-limits.json"
+
+	// LegacyFileName is the pre-Round-29 name of the rate limit file. It is
+	// still read so existing deployments keep their ceilings, but the canonical
+	// FileName wins when both exist.
+	LegacyFileName = "rate_limits.json"
 
 	// DefaultRequestsPerMinute is the built-in key quota when the limits file
 	// is missing, has no API section, or is invalid.
@@ -49,11 +54,60 @@ const (
 	MaxBurst = 1000
 )
 
-// IsRateLimitFile reports whether path names the rate limit file. The
-// comparison is by exact base name so provider configs with similar names are
-// still treated as providers.
+// IsRateLimitFile reports whether path names either the canonical limits file
+// or its legacy alias. The comparison is by exact base name so provider
+// configs with similar names are still treated as providers.
 func IsRateLimitFile(path string) bool {
-	return filepath.Base(path) == FileName
+	base := filepath.Base(path)
+	return base == FileName || base == LegacyFileName
+}
+
+// FileRef identifies the limits file a directory resolves to.
+type FileRef struct {
+	// Path is the file to read. It is empty when no limits file exists.
+	Path string
+	// Legacy reports that Path uses the deprecated underscore name.
+	Legacy bool
+	// Exists reports whether a limits file is present.
+	Exists bool
+}
+
+// ResolveFile returns the limits file to read from dir: the canonical
+// rate-limits.json when present, otherwise the legacy rate_limits.json. When
+// neither exists Exists is false and Path is empty. Resolution is purely by
+// filename; parsing is the caller's responsibility.
+func ResolveFile(dir string) (FileRef, error) {
+	canonical := filepath.Join(dir, FileName)
+	exists, err := fileExists(canonical)
+	if err != nil {
+		return FileRef{}, fmt.Errorf("check rate limit file %s: %w", canonical, err)
+	}
+	if exists {
+		return FileRef{Path: canonical, Exists: true}, nil
+	}
+
+	legacy := filepath.Join(dir, LegacyFileName)
+	exists, err = fileExists(legacy)
+	if err != nil {
+		return FileRef{}, fmt.Errorf("check rate limit file %s: %w", legacy, err)
+	}
+	if exists {
+		return FileRef{Path: legacy, Legacy: true, Exists: true}, nil
+	}
+
+	return FileRef{}, nil
+}
+
+// fileExists reports whether path exists, distinguishing absence from other
+// stat failures so an unreadable directory is not mistaken for a missing file.
+func fileExists(path string) (bool, error) {
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // Limit configures one key-quota token bucket in requests per minute with an
@@ -303,30 +357,40 @@ func validateSendLimit(prefix string, limit SendLimit) error {
 	return nil
 }
 
-// LoadConfig reads rate_limits.json from configDir and returns the key quota
-// and provider send rate to apply. A missing file is normal and yields the
-// built-in defaults. An unreadable or invalid file is logged at error and also
-// yields the defaults, so a configuration mistake can never disable limiting.
+// LoadConfig reads the limits file from configDir and returns the key quota
+// and provider send rate to apply. The canonical rate-limits.json wins; the
+// legacy rate_limits.json is read when the canonical file is absent, with a
+// warning naming the canonical filename. A missing file is normal and yields
+// the built-in defaults. An unreadable or invalid file is logged at error and
+// also yields the defaults, so a configuration mistake can never disable
+// limiting.
 func LoadConfig(configDir string, logger *slog.Logger) Config {
 	if logger == nil {
 		logger = slog.Default()
 	}
 
-	path := filepath.Join(configDir, FileName)
-	data, err := os.ReadFile(path)
+	ref, err := ResolveFile(configDir)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			logger.Info("Rate limit file not found; using built-in defaults",
-				"file", path,
-				"requests_per_minute", DefaultRequestsPerMinute,
-				"burst", DefaultBurst,
-				"sends_per_minute", DefaultSendsPerMinute,
-				"send_burst", DefaultSendBurst,
-			)
-			return DefaultConfig()
-		}
+		logger.Error("Failed to resolve rate limit file; using built-in defaults",
+			"error", err,
+		)
+		return DefaultConfig()
+	}
+	if !ref.Exists {
+		logger.Info("Rate limit file not found; using built-in defaults",
+			"file", filepath.Join(configDir, FileName),
+			"requests_per_minute", DefaultRequestsPerMinute,
+			"burst", DefaultBurst,
+			"sends_per_minute", DefaultSendsPerMinute,
+			"send_burst", DefaultSendBurst,
+		)
+		return DefaultConfig()
+	}
+
+	data, err := os.ReadFile(ref.Path)
+	if err != nil {
 		logger.Error("Failed to read rate limit file; using built-in defaults",
-			"file", path,
+			"file", ref.Path,
 			"error", err,
 		)
 		return DefaultConfig()
@@ -334,7 +398,7 @@ func LoadConfig(configDir string, logger *slog.Logger) Config {
 
 	cfg, err := ParseConfig(data)
 	if err != nil {
-		attrs := []any{"file", path, "error", err}
+		attrs := []any{"file", ref.Path, "error", err}
 		var configErr *ConfigError
 		if errors.As(err, &configErr) {
 			attrs = append(attrs, "field", configErr.Field, "value", configErr.Value)
@@ -343,8 +407,15 @@ func LoadConfig(configDir string, logger *slog.Logger) Config {
 		return DefaultConfig()
 	}
 
+	if ref.Legacy {
+		logger.Warn("Legacy rate limit filename; rename to the canonical name",
+			"file", ref.Path,
+			"canonical", filepath.Join(configDir, FileName),
+		)
+	}
+
 	logger.Info("Rate limits loaded",
-		"file", path,
+		"file", ref.Path,
 		"requests_per_minute", cfg.API.Default.RequestsPerMinute,
 		"burst", cfg.API.Default.Burst,
 		"key_overrides", len(cfg.API.Keys),

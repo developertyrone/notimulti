@@ -121,6 +121,19 @@ This will:
 - Mount `configs/` directory for provider configurations
 - Mount `data/` directory for SQLite database persistence
 
+To validate the configuration without starting the server, run check mode. It is
+strictly read-only and exits `0` clean, `1` fatal, `2` degraded:
+
+```bash
+docker compose run --rm --no-deps --entrypoint /app/server notimulti --check-config
+
+# Machine-readable form for a deploy script or CI job:
+docker compose run --rm --no-deps --entrypoint /app/server notimulti --check-config --json
+```
+
+Bypass the entrypoint as shown: the entrypoint creates directories and fixes
+ownership, which check mode deliberately never does.
+
 ### 5. Verify It's Running
 
 ```bash

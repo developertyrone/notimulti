@@ -6,17 +6,17 @@ The server reads everything in this directory at startup and re-reads it when fi
 |---|---|---|
 | `<provider-id>.json` | One provider instance (Telegram or email) | provider loader + watcher |
 | `api-keys.json` | Valid API keys, send-only and admin | key store |
-| `rate_limits.json` | Key quotas and provider send rates | rate limiter |
+| `rate-limits.json` | Key quotas and provider send rates | rate limiter |
 | anything else | Ignored | — |
 
-`api-keys.json` and `rate_limits.json` are recognised by their exact names and are never treated as providers. Any other `.json` file is a provider and must validate.
+`api-keys.json` and `rate-limits.json` are recognised by their exact names and are never treated as providers. Any other `.json` file is a provider and must validate.
 
 Ready-to-copy samples live in [`examples/`](examples/) — they are deliberately in a subdirectory so the server does not try to load them:
 
 - [`examples/telegram.json`](examples/telegram.json)
 - [`examples/email.json`](examples/email.json)
 - [`examples/api-keys.json`](examples/api-keys.json)
-- [`examples/rate_limits.json`](examples/rate_limits.json)
+- [`examples/rate-limits.json`](examples/rate-limits.json)
 
 ## Provider file
 
@@ -71,7 +71,7 @@ Getting the chat id: message the bot, then read `https://api.telegram.org/bot<TO
 - Keys are compared in constant time and hot-reload — add, disable or remove an entry and it takes effect immediately.
 - With no enabled keys, gated endpoints return `503` while `/health` and `/ready` stay available. `AUTH_DISABLED=true` exists for local development only.
 
-## `rate_limits.json`
+## `rate-limits.json`
 
 ```json
 {
@@ -106,5 +106,5 @@ Both are supported and equally valid — the file is the source of truth, and th
 | Provider shows `error` | Credentials or connectivity: invalid bot token, wrong SMTP port, unreachable host |
 | Gated endpoints return `503` | No enabled key in `api-keys.json` |
 | Writes return `403` | The key is send-only; use an `admin: true` key |
-| Requests return `429` | Key quota exceeded — see `Retry-After`; adjust `rate_limits.json` |
+| Requests return `429` | Key quota exceeded — see `Retry-After`; adjust `rate-limits.json` |
 | Change not picked up | Validate the file: `jq . <file>`; the watcher ignores files that fail validation and logs the reason |
