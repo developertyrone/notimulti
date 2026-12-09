@@ -79,7 +79,7 @@ Rescheduling a queued notification to a later attempt because its provider has n
 The fixed number of delivery attempts a notification may consume before it is marked `failed`. Deferrals and rate limiting must never draw from it — only genuine delivery failures do.
 
 **Limit configuration**
-The `rate_limits.json` file in the configuration directory that carries both kinds of limit, per default and per key/provider override. Hot-reloaded like provider configuration; missing file means the built-in defaults apply.
+The `rate-limits.json` file in the configuration directory that carries both kinds of limit, per default and per key/provider override. Hot-reloaded like provider configuration; missing file means the built-in defaults apply. The legacy name `rate_limits.json` is still read (with a warning naming the canonical file) so existing deployments keep their ceilings; when both exist, the hyphenated file wins. Config filenames are hyphenated throughout — `api-keys.json`, `rate-limits.json`, and provider files derived from hyphen-only ids.
 
 ## Bootstrap
 
@@ -91,5 +91,20 @@ The key the bootstrap generates and writes as the first entry of a new `api-keys
 
 **Bootstrap kill switch**
 `CONFIG_AUTO_INIT=false` disables first-run bootstrap. Deployments where configuration is seeded from an external source (the cluster's PVC-from-Secret) set it so a missing seed fails closed instead of minting new credentials.
+
+## Diagnostics
+
+**Configuration report**
+The single, aggregated list of everything wrong with a configuration directory: one entry per problem with its area, file, field, what was received versus expected, and the effect on the service. Printed at startup and available on demand before starting.
+
+**Fatal problem**
+A configuration problem that makes serving dishonest — the process exits non-zero rather than run degraded. Missing or invalid keys, zero usable keys, invalid limits, duplicate provider ids, and a near-miss key filename are fatal. An invalid provider file is not.
+
+**Degraded start**
+A run (or a check) where the configuration is usable but not as written: some providers were skipped or some settings ignored. The server serves; the report says what is off.
+
+**Check mode**
+`--check-config` runs the same validation as startup, prints the report, and exits without serving — and without writing anything. Exit codes: `0` clean, `1` fatal, `2` degraded.
+
 
 
