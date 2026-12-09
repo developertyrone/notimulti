@@ -42,6 +42,10 @@ One aggregated configuration report, printed once at startup and available on de
 21. As a maintainer, I want the report built from structured problems rather than formatted strings, so that the human and JSON forms cannot drift.
 22. As a maintainer, I want the check mode to share the startup validation path, so the two can never disagree about what is valid.
 23. As a maintainer, I want tests over a table of directory states, so adding a new check forces a decision about its severity.
+24. As the operator, I want one naming style across every file in the directory, so that a filename I half-remember is the filename that works.
+25. As the operator with an existing deployment, I want the old `rate_limits.json` name to keep working, so a naming cleanup does not silently reset my limits to defaults.
+26. As the operator, I want a warning that names the canonical file when I use the legacy one, so the correction is discoverable without reading release notes.
+27. As a maintainer, I want documentation and samples to only ever show the canonical name, so I am not teaching the deprecated one.
 
 ## Implementation Decisions
 
@@ -105,6 +109,17 @@ verdict: refuse (1 fatal, 1 error, 1 warning)
 
 Wording may change; the presence of file, field, received/expected, effect and verdict may not.
 
+### File naming: canonical hyphenated names (Round 29)
+
+The directory currently mixes conventions: `api-keys.json` (hyphen) and provider files derived from ids (hyphens only, `^[a-z0-9][a-z0-9-]{1,62}$`), beside `rate_limits.json` (underscore). The owner's decision is **all hyphens**, without breaking deployed configurations.
+
+- Canonical name becomes **`rate-limits.json`**.
+- **`rate_limits.json` remains accepted as a legacy alias**, read exactly as before. Using it produces a `[warn]` problem: `legacy filename; rename to rate-limits.json` — never fatal, because the file is valid and the operator did nothing wrong at the time they created it.
+- If **both** files exist, `rate-limits.json` wins and the legacy file is reported as ignored at warn level. This is deterministic and testable; silently merging two limit files is not.
+- No underscore alias is introduced for the key file: `api_keys.json` remains the fatal near-miss from Round 27. An alias there would defeat the point of the check, since the failure mode was a typo the operator did not know they had made.
+- The implementing ticket updates `backend/configs/README.md`, `backend/configs/examples/rate_limits.json` → `rate-limits.json`, `QUICKSTART.md` and `docs/runbook-pvc-recovery.md` in the same change, so documentation never describes a canonical name the code does not accept.
+- **Scope of "consistent naming"**: filenames only. Environment variables stay `SCREAMING_SNAKE` (a different layer with its own convention) and JSON field names inside config files stay `snake_case` (renaming those is a data migration, not tidying).
+
 ### Check mode
 
 - `server --check-config` runs steps 1–5 read-only and exits: **0** clean, **1** fatal problems, **2** non-fatal problems only.
@@ -127,7 +142,10 @@ Tests assert the rendered report (human and JSON) and the process outcome — ex
   - invalid limits → exit non-zero;
   - duplicate provider ids → exit non-zero;
   - `api_keys.json` near-miss → exit non-zero, message names both paths;
-  - three problems at once → all three reported (proves aggregation, not first-error).
+  - three problems at once → all three reported (proves aggregation, not first-error);
+  - **legacy limits filename (Round 29):** `rate_limits.json` (underscore) loads its limits normally and produces exactly one `[warn]` naming `rate-limits.json`; the applied ceilings equal the file's, proving the alias is read and not ignored;
+  - both limits filenames present → `rate-limits.json` wins, the legacy file is reported as ignored, and the applied ceilings come from the canonical file;
+  - canonical `api-keys.json` plus a stray `api_keys.json` → startup proceeds (no fatal), the stray is reported at warn as unused.
 - **Check mode:** same table with `--check-config`, asserting exit codes 0/1/2, that no file was created or modified (directory hash before/after), and that no port was bound.
 - **JSON form:** asserts the fields exist and the verdict matches the human form for the same directory — the two must not disagree.
 - **Prior art:** the temp-dir startup harnesses in `tests/integration/` (`provider_update_test.go`, `auth_watcher_test.go`) and `cmd/server` tests; the loader's existing per-file error collection.

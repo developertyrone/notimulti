@@ -79,7 +79,7 @@ Rescheduling a queued notification to a later attempt because its provider has n
 The fixed number of delivery attempts a notification may consume before it is marked `failed`. Deferrals and rate limiting must never draw from it — only genuine delivery failures do.
 
 **Limit configuration**
-The `rate_limits.json` file in the configuration directory that carries both kinds of limit, per default and per key/provider override. Hot-reloaded like provider configuration; missing file means the built-in defaults apply.
+The `rate-limits.json` file in the configuration directory that carries both kinds of limit, per default and per key/provider override. Hot-reloaded like provider configuration; missing file means the built-in defaults apply. The legacy name `rate_limits.json` is still read (with a warning naming the canonical file) so existing deployments keep their ceilings; when both exist, the hyphenated file wins. Config filenames are hyphenated throughout — `api-keys.json`, `rate-limits.json`, and provider files derived from hyphen-only ids.
 
 ## Bootstrap
 
