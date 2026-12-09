@@ -1,0 +1,11 @@
+{
+  "id": "telegram-main",
+  "type": "telegram",
+  "enabled": true,
+  "config": {
+    "bot_token": "123456789:REPLACE_WITH_BOTFATHER_TOKEN",
+    "default_chat_id": "-1001234567890",
+    "parse_mode": "HTML",
+    "timeout_seconds": 30
+  }
+}
