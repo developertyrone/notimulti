@@ -81,3 +81,15 @@ The fixed number of delivery attempts a notification may consume before it is ma
 **Limit configuration**
 The `rate_limits.json` file in the configuration directory that carries both kinds of limit, per default and per key/provider override. Hot-reloaded like provider configuration; missing file means the built-in defaults apply.
 
+## Bootstrap
+
+**First-run bootstrap**
+The one-time creation of the essential configuration files (`api-keys.json`, `rate_limits.json`) when a configuration directory has none. It runs only when a file is absent, never replaces an existing file, and never runs at all when disabled.
+
+**Initial admin key**
+The key the bootstrap generates and writes as the first entry of a new `api-keys.json`. It carries admin authority so a fresh install can configure itself, is printed once to standard output, and is never written to logs or the database. Treat it as a secret from the moment it appears.
+
+**Bootstrap kill switch**
+`CONFIG_AUTO_INIT=false` disables first-run bootstrap. Deployments where configuration is seeded from an external source (the cluster's PVC-from-Secret) set it so a missing seed fails closed instead of minting new credentials.
+
+
