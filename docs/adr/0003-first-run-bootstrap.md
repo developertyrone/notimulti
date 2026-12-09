@@ -34,7 +34,7 @@ Rules:
 ## Consequences
 
 - **A generated admin key lands in stdout, which in Kubernetes is pod logs.** That is a real exposure: anyone with log access gets admin authority on a fresh instance. Mitigations: print once with an explicit warning, never reprint, and keep the cluster on `CONFIG_AUTO_INIT=false` so its stdout never carries key material.
-- **A wiped PVC with a working Secret seed is fine** (the seed restores the file), but a wiped PVC *without* a seed would, with bootstrap enabled, mint a new admin key and appear healthy. The kill switch exists precisely to make that failure mode visible instead of convenient.
+- **A wiped PVC with a working Secret seed is fine** (the seed restores the file), but a wiped PVC *without* a seed would, with bootstrap enabled, mint a new admin key and appear healthy. The kill switch exists precisely to make that failure mode visible instead of convenient: with bootstrap disabled and no key file, the diagnostics verdict is fatal and the process refuses to start (ADR 0004).
 - Anyone running the image locally now starts with working, authenticated API access and one admin credential to copy. Rotation is a normal `keygen` + edit of `api-keys.json`, unchanged.
 - The bootstrap is idempotent and silent on subsequent starts: files exist, nothing is printed, nothing is written.
 - **A near-miss key filename blocks bootstrap entirely** (Round 27). If the directory holds `api_keys.json` but not `api-keys.json`, startup refuses with an explicit message instead of generating a new key. Otherwise bootstrap would hand the operator a fresh admin credential beside the file they already wrote — the worst possible outcome of a deliberate action, dressed as success.

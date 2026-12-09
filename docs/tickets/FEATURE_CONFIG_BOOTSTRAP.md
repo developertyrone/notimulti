@@ -53,7 +53,7 @@ Existing files are never touched, invalid files are never repaired, and write fa
 ### Directory handling
 
 - If `CONFIG_DIR` does not exist, create it (`0700`) only when bootstrap is enabled. With bootstrap disabled, the current startup error stands.
-- If the directory exists but is not writable, the bootstrap cannot create files: log an error and continue startup. The key store then reports zero keys and gated endpoints return `503`. Never exit with an unauthenticated server.
+- If the directory exists but is not writable, the bootstrap cannot create files: log the error. With no usable keys the diagnostics verdict is **fatal** (`ADR 0004`), so the process refuses to start rather than serving unauthenticated requests. A non-writable directory that already holds a valid key file serves normally.
 
 ### `api-keys.json` generation
 
@@ -105,7 +105,7 @@ Decisions:
 
 ### Cluster overlay
 
-- `deploy/k8s/overlays/okd-hermes-playground` sets `CONFIG_AUTO_INIT=false` on the container. Configuration there is a PVC seeded from a Secret; a missing seed must surface as `503`, not as a fresh admin key in pod logs.
+- `deploy/k8s/overlays/okd-hermes-playground` sets `CONFIG_AUTO_INIT=false` on the container. Configuration there is a PVC seeded from a Secret; a missing seed must surface as a **refusal to start** (the diagnostics verdict is fatal), not as a fresh admin key in pod logs and not as a healthy pod answering `503`.
 
 ### Documentation
 
@@ -122,9 +122,9 @@ Tests assert externally visible effects: files on disk, HTTP status codes, and w
   - The generated key actually works: a gated request with it returns `200`, and an admin write succeeds — proving the printed credential is the stored one.
   - Second start with the same directory changes neither file's content hash and prints no key.
   - Pre-existing valid files are byte-identical after startup.
-  - A pre-existing **invalid** `api-keys.json` is untouched and gated endpoints return `503` (existing fail-closed behaviour).
-  - `CONFIG_AUTO_INIT=false` on an empty directory creates nothing and gated endpoints return `503`.
-  - A non-writable directory logs the failure and serves `503`, without crashing or printing a key.
+  - A pre-existing **invalid** `api-keys.json` is untouched, and startup **refuses** (diagnostics fatal, exit non-zero) — it never serves degraded.
+  - `CONFIG_AUTO_INIT=false` on an empty directory creates nothing, and startup refuses because keys are missing and bootstrap is disabled.
+  - A non-writable directory that already holds a valid key file serves normally; an empty non-writable directory refuses to start, without printing a key.
   - **Near-miss (Round 27):** a directory containing `api_keys.json` (and no `api-keys.json`) makes the process **exit non-zero** with a message naming both paths; it must not bootstrap, must not print a key, and must not serve. Same for `API-KEYS.JSON` and `apikeys.json`.
   - A directory containing only `rate_limits_bad_name.json` still starts, uses default limits, and does not stop.
   - A legitimate provider whose id happens to contain "apikeys" (e.g. `api-keys-backup.json` is *not* a provider id, so test with a valid id such as `apikey-store.json`) still loads as a provider — proving the near-miss matcher does not over-trigger.
