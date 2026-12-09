@@ -84,7 +84,7 @@ The `rate-limits.json` file in the configuration directory that carries both kin
 ## Bootstrap
 
 **First-run bootstrap**
-The one-time creation of the essential configuration files (`api-keys.json`, `rate_limits.json`) when a configuration directory has none. It runs only when a file is absent, never replaces an existing file, and never runs at all when disabled.
+The one-time creation of the essential configuration files (`api-keys.json`, `rate-limits.json`) when a configuration directory has none. It runs only when a file is absent, never replaces an existing file, and never runs at all when disabled.
 
 **Initial admin key**
 The key the bootstrap generates and writes as the first entry of a new `api-keys.json`. It carries admin authority so a fresh install can configure itself, is printed once to standard output, and is never written to logs or the database. Treat it as a secret from the moment it appears.

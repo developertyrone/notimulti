@@ -16,6 +16,7 @@ import (
 
 	"github.com/developertyrone/notimulti/internal/api"
 	"github.com/developertyrone/notimulti/internal/auth"
+	"github.com/developertyrone/notimulti/internal/bootstrap"
 	"github.com/developertyrone/notimulti/internal/config"
 	"github.com/developertyrone/notimulti/internal/delivery"
 	"github.com/developertyrone/notimulti/internal/diagnostics"
@@ -63,13 +64,31 @@ func main() {
 		authDisabled = false
 	}
 
-	// Diagnose the whole configuration once, before any side effect. In check
-	// mode this is the entire process; on a normal start it decides whether the
-	// process may serve and supplies the provider list and limits to apply.
+	bootstrapEnabled := config.AutoInitEnabledFromValue(os.Getenv("CONFIG_AUTO_INIT"))
+
+	// First-run bootstrap runs only on a real start: check mode is strictly
+	// read-only and never creates the directory or any file. It runs before
+	// validation so the report can describe the generated files as created.
+	// Existing files are never touched, and a near-miss key filename suppresses
+	// the whole step (diagnostics then refuses startup).
+	var bootstrapResult bootstrap.Result
+	var bootstrapErr error
+	if !*checkConfig && bootstrapEnabled {
+		bootstrapResult, bootstrapErr = bootstrap.Run(configDir)
+	}
+
+	// Diagnose the whole configuration once, before any other side effect. In
+	// check mode this is the entire process; on a normal start it decides
+	// whether the process may serve and supplies the provider list and limits.
 	result := diagnostics.Check(diagnostics.Options{
 		ConfigDir:        configDir,
-		BootstrapEnabled: config.AutoInitEnabledFromValue(os.Getenv("CONFIG_AUTO_INIT")),
-		AuthDisabled:     authDisabled,
+		BootstrapEnabled: bootstrapEnabled,
+		Bootstrap: diagnostics.BootstrapState{
+			Attempted:     !*checkConfig && bootstrapEnabled,
+			CreatedKeys:   bootstrapResult.CreatedKeys,
+			CreatedLimits: bootstrapResult.CreatedLimits,
+		},
+		AuthDisabled: authDisabled,
 	})
 
 	if *checkConfig {
@@ -80,7 +99,20 @@ func main() {
 	// Print the report before the structured logger starts so --json output
 	// begins with exactly one parseable report line.
 	writeConfigurationReport(result.Report, *jsonReport)
+
+	// The generated credential goes to stdout exactly once, outside the
+	// structured logger and never to any other sink. Print it even when a
+	// later fatal problem refuses startup: the file is already on disk, and
+	// subsequent starts are silent, so this is the operator's only chance to
+	// see it.
+	if bootstrapResult.AdminKey != "" {
+		fmt.Fprint(os.Stdout, bootstrap.Banner(bootstrapResult.AdminKeyID, bootstrapResult.AdminKey))
+	}
+
 	if result.Report.Verdict == diagnostics.VerdictRefuse {
+		if bootstrapErr != nil {
+			fmt.Fprintf(os.Stderr, "first-run configuration bootstrap failed: %v\n", bootstrapErr)
+		}
 		fmt.Fprintf(os.Stderr, "configuration is invalid; refusing to start (%d fatal problem(s))\n",
 			result.Report.Counts.Fatal)
 		os.Exit(1)
@@ -89,6 +121,11 @@ func main() {
 	// Initialize logger
 	logger := logging.InitLogger()
 	logger.Info("Starting notification server", "version", Version)
+	if bootstrapErr != nil {
+		logger.Error("First-run configuration bootstrap failed; affected files remain absent",
+			"config_dir", configDir,
+			"error", bootstrapErr)
+	}
 	if authErr != nil {
 		logger.Warn("Invalid AUTH_DISABLED value; authentication remains enabled",
 			"value", os.Getenv("AUTH_DISABLED"),
@@ -138,11 +175,18 @@ func main() {
 		logger.Warn("AUTH_DISABLED is enabled: API authentication is disabled; all requests are accepted without a key",
 			"key_file", keyStore.Path())
 	} else if keyStore.Count() == 0 {
-		// The report said at least one key was enabled; the file changed
-		// between validation and load. Refuse rather than serve 503s.
-		logger.Error("No enabled API keys after reload; refusing to start",
+		if _, statErr := os.Stat(keyStore.Path()); statErr == nil {
+			// The report said at least one key was enabled; the file changed
+			// between validation and load. Refuse rather than serve 503s.
+			logger.Error("No enabled API keys after reload; refusing to start",
+				"key_file", keyStore.Path())
+			os.Exit(1)
+		}
+		// Bootstrap was enabled but could not create the key file (for example
+		// a read-only CONFIG_DIR). Fail closed: the server may run, but every
+		// gated request answers 503 until a key file is provisioned.
+		logger.Error("No API keys configured; gated endpoints will return 503",
 			"key_file", keyStore.Path())
-		os.Exit(1)
 	}
 
 	// Provider configurations were validated by the report above; invalid

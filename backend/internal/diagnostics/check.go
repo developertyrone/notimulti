@@ -21,9 +21,25 @@ type Options struct {
 	// BootstrapEnabled reports whether a missing essential file would be
 	// created on a real start. When false, a missing key file is fatal.
 	BootstrapEnabled bool
+	// Bootstrap records what first-run bootstrap did before this check. Check
+	// itself still never writes; the zero value means bootstrap was not
+	// attempted (check mode, or CONFIG_AUTO_INIT=false).
+	Bootstrap BootstrapState
 	// AuthDisabled reports whether AUTH_DISABLED is set. It downgrades the
 	// zero-enabled-keys fatal to a warning.
 	AuthDisabled bool
+}
+
+// BootstrapState describes the first-run bootstrap outcome for the report.
+type BootstrapState struct {
+	// Attempted reports that startup ran bootstrap before this check, so a
+	// still-missing key file means the write failed rather than "will be
+	// created".
+	Attempted bool
+	// CreatedKeys and CreatedLimits report files this startup generated. They
+	// are shown in the area summaries as created and are not problems.
+	CreatedKeys   bool
+	CreatedLimits bool
 }
 
 // Result is the report plus everything the startup path needs to proceed
@@ -139,6 +155,13 @@ func (c *checker) checkKeys() keyState {
 		}
 
 		if c.opts.BootstrapEnabled {
+			if c.opts.Bootstrap.Attempted {
+				c.warn(AreaKeys, auth.KeyFileName, "keys",
+					"first-run bootstrap could not create the key file",
+					"gated endpoints return 503 until a key file is provisioned")
+				state.detail = "missing (bootstrap failed)"
+				return state
+			}
 			state.detail = "missing (will be created on startup)"
 			return state
 		}
@@ -202,6 +225,9 @@ func (c *checker) checkKeys() keyState {
 
 	state.valid = true
 	state.detail = fmt.Sprintf("%d enabled (%d admin)", len(enabled), adminCount)
+	if c.opts.Bootstrap.CreatedKeys {
+		state.detail += "; created on first start"
+	}
 	return state
 }
 
@@ -291,6 +317,9 @@ func (c *checker) checkLimits() limitsState {
 	}
 
 	state.detail = "applied (rate-limits.json)"
+	if c.opts.Bootstrap.CreatedLimits {
+		state.detail += "; created on first start"
+	}
 	if legacyExists {
 		c.warn(AreaLimits, filepath.Base(legacy), "",
 			"legacy file ignored; the canonical rate-limits.json wins",

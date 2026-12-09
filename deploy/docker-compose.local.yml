@@ -22,7 +22,7 @@ services:
       - QUEUE_MAX_AGE=1h
 
     volumes:
-      - ../backend/configs:/app/configs:ro
+      - ../backend/configs:/app/configs
       - ./local-data:/app/data
 
     restart: unless-stopped

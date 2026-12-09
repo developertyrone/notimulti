@@ -67,16 +67,41 @@ cat > configs/email-example.json <<EOF
 EOF
 ```
 
-### 3. Create the API Key File
+### 3. API Key: Generated on First Start (Recommended)
+
+You no longer need to create `configs/api-keys.json` before the first start.
+When the server starts and the file is absent, it creates one containing a
+single **admin** key (id `initial-admin`) and prints that key **once** to
+stdout in a marked block:
+
+```
+================================================================
+ notimulti: generated an initial admin API key
+ id:  initial-admin
+ key: nm_…
+ This key is shown ONCE. Store it now; use it as X-API-Key.
+ Change or rotate it by editing api-keys.json.
+================================================================
+```
+
+Capture it from the first start's logs (step 4) and store it securely. Every
+later start is silent. If you lose the key, read `configs/api-keys.json` (mode
+`600`) or rotate it as described in [Rotate an API Key](#rotate-an-api-key).
 
 Every endpoint except `/api/v1/health`, `/api/v1/ready`, `/api/v1/docs`, and
-`/api/v1/openapi.yaml` requires an `X-API-Key` header. Generate a first key
-entry (requires Go) and add it to `configs/api-keys.json`:
+`/api/v1/openapi.yaml` requires an `X-API-Key` header. The generated key is an
+ordinary entry: it has admin authority so the Settings page can configure
+providers immediately, and it can be disabled, rotated or removed like any
+other key.
+
+If you prefer to create the file yourself (or run with
+`CONFIG_AUTO_INIT=false`), `keygen` still works. It requires Go, and manual
+entries are send-only unless you pass `-admin`:
 
 ```bash
 # keygen prints one ready-to-paste entry, e.g.
-# {"id":"quickstart","key":"nm_...","enabled":true}
-(cd backend && go run ./cmd/keygen -id quickstart) > /tmp/notimulti-key-entry.json
+# {"id":"quickstart","key":"nm_...","enabled":true,"admin":true}
+(cd backend && go run ./cmd/keygen -id quickstart -admin) > /tmp/notimulti-key-entry.json
 
 # Wrap the entry in the keys array required by api-keys.json
 { echo '{"keys": ['; cat /tmp/notimulti-key-entry.json; echo ']}'; } > configs/api-keys.json
@@ -85,29 +110,10 @@ entry (requires Go) and add it to `configs/api-keys.json`:
 export NOTIMULTI_API_KEY="$(sed -n 's/.*"key": "\(.*\)",/\1/p' /tmp/notimulti-key-entry.json)"
 ```
 
-The resulting `configs/api-keys.json` looks like:
-
-```json
-{
-  "keys": [
-    {
-      "id": "quickstart",
-      "key": "nm_...",
-      "enabled": true
-    }
-  ]
-}
-```
-
-Only entries with `"enabled": true` and a non-empty `key` are accepted. If the
-file is missing or has no enabled keys, gated endpoints return `503` while
-health and readiness stay available. For a throwaway local run you can set
-`AUTH_DISABLED=true` instead, but never use it in production.
-
-`keygen` mints send-only keys by default. If this key needs to create, edit, or
-delete providers, mint it with `-admin` (or add `"admin": true` to the entry);
-a valid send-only key receives `403 {"error":"admin key required"}` on those
-writes.
+Existing files are never overwritten. An invalid `api-keys.json` refuses startup
+instead of being repaired, and a near-miss name such as `api_keys.json` is
+reported instead of triggering generation. `CONFIG_AUTO_INIT=false` disables
+generation entirely for deployments that seed configuration externally.
 
 ### 4. Start the Server
 
@@ -120,6 +126,18 @@ This will:
 - Start the notification server on http://localhost:8080
 - Mount `configs/` directory for provider configurations
 - Mount `data/` directory for SQLite database persistence
+
+On the first start, capture the generated admin key into the variable used by
+the examples below (the banner appears only once):
+
+```bash
+export NOTIMULTI_API_KEY="$(docker-compose logs notimulti \
+  | sed -n 's/.* key: //p' | head -1)"
+```
+
+The `configs/` directory must be writable by the container: first-run
+generation and Settings writes persist there. If it is read-only, the server
+logs the bootstrap failure, prints no key, and gated endpoints return `503`.
 
 To validate the configuration without starting the server, run check mode. It is
 strictly read-only and exits `0` clean, `1` fatal, `2` degraded:
@@ -231,7 +249,7 @@ services:
       - DB_PATH=/app/data/notifications.db
       - LOG_RETENTION_DAYS=90
     volumes:
-      - ./configs:/app/configs:ro
+      - ./configs:/app/configs
       - ./data:/app/data
     restart: unless-stopped
     healthcheck:
@@ -243,8 +261,8 @@ services:
 ```
 
 **Key Configuration**:
-- `configs/` mounted read-only for security
-- `configs/api-keys.json` must exist inside the mounted directory; without it, gated endpoints return `503`
+- `configs/` mounted read-write: the first start creates `api-keys.json` and `rate-limits.json` there, and the Settings page writes provider files
+- The first start prints one admin key to stdout; later starts are silent. If bootstrap is disabled (`CONFIG_AUTO_INIT=false`), `configs/api-keys.json` must exist or startup refuses
 - `data/` mounted for database persistence
 - Health check monitors server availability
 - `restart: unless-stopped` ensures automatic recovery
@@ -255,7 +273,8 @@ services:
 |----------|---------|-------------|
 | `PORT` | 8080 | HTTP port for API and UI |
 | `LOG_LEVEL` | info | Log level (debug, info, warn, error) |
-| `CONFIG_DIR` | /app/configs | Provider configuration directory (also holds `api-keys.json`) |
+| `CONFIG_DIR` | /app/configs | Provider configuration directory (also holds `api-keys.json` and `rate-limits.json`) |
+| `CONFIG_AUTO_INIT` | unset (bootstrap enabled) | First-run creation of a missing `api-keys.json` and `rate-limits.json`. `false`, `0` or `no` disables it (case-insensitive); any other value keeps it enabled. |
 | `AUTH_DISABLED` | unset (authentication enabled) | Local-development escape hatch; `true` accepts every request without a key and logs a startup warning. Never enable in production. |
 | `DB_PATH` | /app/data/notifications.db | SQLite database file path |
 | `STATUS_REFRESH_SECONDS` | 30 | Seconds between background provider status checks; clamped to the 5–300 range |
@@ -416,8 +435,10 @@ docker-compose logs -f notimulti
   missing or does not match an enabled key. Check the key in
   `configs/api-keys.json` and the `export NOTIMULTI_API_KEY=...` line.
 - `503 {"error":"no API keys configured; set AUTH_DISABLED=true for local development"}`:
-  the key file is missing, empty, or has no enabled entries. Create
-  `configs/api-keys.json` (step 3) or check the `api-keys.json` mount.
+  the key file is missing, empty, or has no enabled entries. The first start
+  creates it only when `CONFIG_DIR` is writable and `CONFIG_AUTO_INIT` is not
+  disabled; check the startup log for a `bootstrap failed` line. Otherwise
+  create `configs/api-keys.json` (step 3) or check the `api-keys.json` mount.
 
 ### Database Locked Errors
 
@@ -456,7 +477,7 @@ docker info
 Before deploying to production:
 
 - [ ] Replace example credentials with real provider tokens
-- [ ] Create `CONFIG_DIR/api-keys.json` with enabled keys and restrict it to mode `600`
+- [ ] Provision `CONFIG_DIR/api-keys.json` deliberately (set `CONFIG_AUTO_INIT=false` and seed it), or capture the generated first-run admin key once and keep the file at mode `600`
 - [ ] Keep `AUTH_DISABLED` unset in production
 - [ ] Set `LOG_LEVEL=info` (not debug)
 - [ ] Configure log aggregation (Elasticsearch, CloudWatch, etc.)

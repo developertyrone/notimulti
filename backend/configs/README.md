@@ -18,6 +18,26 @@ Ready-to-copy samples live in [`examples/`](examples/) — they are deliberately
 - [`examples/api-keys.json`](examples/api-keys.json)
 - [`examples/rate-limits.json`](examples/rate-limits.json)
 
+## First start
+
+When the server starts and `api-keys.json` is absent, it creates the file with one
+generated **admin** key (id `initial-admin`) and prints that key once to standard output
+in a marked block. When neither `rate-limits.json` nor the legacy `rate_limits.json`
+exists, it also writes `rate-limits.json` with the defaults documented below. Both files
+are written atomically with mode `0600`.
+
+- Existing files are never opened for writing — valid, invalid, empty or unreadable. An
+  invalid `api-keys.json` refuses startup and stays exactly as you wrote it.
+- A near-miss spelling such as `api_keys.json` refuses startup instead of generating a
+  key beside your file.
+- If the directory is not writable, no key is printed and gated endpoints return `503`.
+  The directory must be writable for this feature and for Settings writes.
+- Set `CONFIG_AUTO_INIT=false` to disable creation entirely, for deployments that seed
+  configuration from elsewhere (the OpenShift overlay does this).
+
+The generated key is an ordinary key: disable, rotate or remove it in `api-keys.json` like
+any other entry. It is shown once; every later start is silent.
+
 ## Provider file
 
 ```json
@@ -89,7 +109,7 @@ Getting the chat id: message the bot, then read `https://api.telegram.org/bot<TO
 - Two independent token buckets: one per API key, one per provider instance.
 - **API over the limit** → `429` with `Retry-After`; the request is refused before any work happens. Health/readiness/docs are exempt.
 - **Provider over the limit** → the notification is **deferred** (rescheduled, attempt count untouched), never failed.
-- Omit the file entirely to use the defaults shown above. Ranges: rate `1…6000`, burst `1…1000`. A malformed file keeps the last good limits and logs the offending field — it never silently disables limiting.
+- Omit the file entirely to use the defaults shown above; a first start writes those defaults out unless bootstrap is disabled. Ranges: rate `1…6000`, burst `1…1000`. A malformed file refuses startup (check mode reports the field); at runtime, reload keeps the last good limits and logs the offending field.
 - Limits are **per server process**. One replica means exact; two replicas double the effective ceiling.
 
 ## Editing by hand vs through the UI
@@ -104,7 +124,7 @@ Both are supported and equally valid — the file is the source of truth, and th
 |---|---|
 | Provider missing from the dashboard | File is valid JSON, `id` matches the filename-free uniqueness rule, `type` is `telegram`/`email`, `enabled` is true |
 | Provider shows `error` | Credentials or connectivity: invalid bot token, wrong SMTP port, unreachable host |
-| Gated endpoints return `503` | No enabled key in `api-keys.json` |
+| Gated endpoints return `503` | No enabled key in `api-keys.json`; if bootstrap is enabled, check the startup log for a failed first-run write (for example a read-only directory) |
 | Writes return `403` | The key is send-only; use an `admin: true` key |
 | Requests return `429` | Key quota exceeded — see `Retry-After`; adjust `rate-limits.json` |
 | Change not picked up | Validate the file: `jq . <file>`; the watcher ignores files that fail validation and logs the reason |

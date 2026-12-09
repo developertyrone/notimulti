@@ -140,10 +140,11 @@ type ProvidersConfig struct {
 }
 
 // Config is the complete limits file: the key quota and the provider send rate
-// are validated together, so one bad value rejects the file as a whole.
+// are validated together, so one bad value rejects the file as a whole. The
+// JSON tags let bootstrap write the built-in defaults in the documented shape.
 type Config struct {
-	API       APIConfig
-	Providers ProvidersConfig
+	API       APIConfig       `json:"api"`
+	Providers ProvidersConfig `json:"providers"`
 }
 
 // DefaultAPIConfig returns the built-in key quota (60 requests/minute with a

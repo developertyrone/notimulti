@@ -84,16 +84,19 @@ func containsAll(haystack string, needles []string) bool {
 
 func TestCheckDirectoryStates(t *testing.T) {
 	tests := []struct {
-		name          string
-		bootstrap     bool
-		authDisabled  bool
-		setup         func(t *testing.T, dir string)
-		wantVerdict   diagnostics.Verdict
-		wantExit      int
-		wantCounts    diagnostics.Counts
-		wantProblems  []wantProblem
-		wantProviders int
-		wantAPILimit  int
+		name            string
+		bootstrap       bool
+		bootstrapState  diagnostics.BootstrapState
+		authDisabled    bool
+		setup           func(t *testing.T, dir string)
+		wantVerdict     diagnostics.Verdict
+		wantExit        int
+		wantCounts      diagnostics.Counts
+		wantProblems    []wantProblem
+		wantProviders   int
+		wantAPILimit    int
+		wantKeysDetail  []string
+		wantLimitDetail []string
 	}{
 		{
 			name:      "clean directory",
@@ -213,9 +216,44 @@ func TestCheckDirectoryStates(t *testing.T) {
 			setup: func(t *testing.T, dir string) {
 				writeDiagFile(t, dir, "telegram-main.json", validTelegramJSON)
 			},
-			wantVerdict:   diagnostics.VerdictOK,
-			wantExit:      0,
-			wantProviders: 1,
+			wantVerdict:    diagnostics.VerdictOK,
+			wantExit:       0,
+			wantProviders:  1,
+			wantKeysDetail: []string{"will be created"},
+		},
+		{
+			name:           "bootstrap-created essentials are recorded as created",
+			bootstrap:      true,
+			bootstrapState: diagnostics.BootstrapState{Attempted: true, CreatedKeys: true, CreatedLimits: true},
+			setup: func(t *testing.T, dir string) {
+				writeDiagFile(t, dir, "api-keys.json", validKeysJSON)
+				writeDiagFile(t, dir, "rate-limits.json", canonicalLimits)
+			},
+			wantVerdict:     diagnostics.VerdictOK,
+			wantExit:        0,
+			wantAPILimit:    11,
+			wantKeysDetail:  []string{"1 enabled", "created"},
+			wantLimitDetail: []string{"rate-limits.json", "created"},
+		},
+		{
+			name:           "bootstrap write failure is a warning, not a fatal",
+			bootstrap:      true,
+			bootstrapState: diagnostics.BootstrapState{Attempted: true},
+			setup: func(t *testing.T, dir string) {
+				writeDiagFile(t, dir, "telegram-main.json", validTelegramJSON)
+			},
+			wantVerdict: diagnostics.VerdictDegraded,
+			wantExit:    2,
+			wantCounts:  diagnostics.Counts{Warn: 1},
+			wantProblems: []wantProblem{{
+				severity: diagnostics.SeverityWarn,
+				area:     diagnostics.AreaKeys,
+				file:     "api-keys.json",
+				message:  []string{"bootstrap could not create"},
+				effect:   []string{"503"},
+			}},
+			wantProviders:  1,
+			wantKeysDetail: []string{"bootstrap failed"},
 		},
 		{
 			name:      "near-miss key filename refuses and suppresses provider noise",
@@ -458,6 +496,7 @@ func TestCheckDirectoryStates(t *testing.T) {
 			result := diagnostics.Check(diagnostics.Options{
 				ConfigDir:        dir,
 				BootstrapEnabled: tt.bootstrap,
+				Bootstrap:        tt.bootstrapState,
 				AuthDisabled:     tt.authDisabled,
 			})
 
@@ -482,6 +521,18 @@ func TestCheckDirectoryStates(t *testing.T) {
 			}
 			if len(result.Providers) != tt.wantProviders {
 				t.Fatalf("Providers = %d configs, want %d (%+v)", len(result.Providers), tt.wantProviders, result.Providers)
+			}
+			for _, want := range tt.wantKeysDetail {
+				detail := result.Report.Areas[diagnostics.AreaKeys].Detail
+				if !strings.Contains(detail, want) {
+					t.Fatalf("keys area detail = %q, want it to contain %q", detail, want)
+				}
+			}
+			for _, want := range tt.wantLimitDetail {
+				detail := result.Report.Areas[diagnostics.AreaLimits].Detail
+				if !strings.Contains(detail, want) {
+					t.Fatalf("limits area detail = %q, want it to contain %q", detail, want)
+				}
 			}
 			if tt.wantAPILimit != 0 && result.Limits.API.Default.RequestsPerMinute != tt.wantAPILimit {
 				t.Fatalf("API limit = %d, want %d", result.Limits.API.Default.RequestsPerMinute, tt.wantAPILimit)
