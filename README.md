@@ -31,13 +31,12 @@ cat > configs/telegram-example.json <<EOF
 }
 EOF
 
-# Generate a first API key entry (requires Go) and write the key file.
-(cd backend && go run ./cmd/keygen -id local) > /tmp/notimulti-key-entry.json
-{ echo '{"keys": ['; cat /tmp/notimulti-key-entry.json; echo ']}'; } > configs/api-keys.json
-export NOTIMULTI_API_KEY="$(sed -n 's/.*"key": "\(.*\)",/\1/p' /tmp/notimulti-key-entry.json)"
-
-# Start with Docker Compose (pulls prebuilt image)
+# Start with Docker Compose (pulls prebuilt image).
+# The first start creates configs/api-keys.json with one admin key and prints
+# it once to stdout; the configs/ mount must be writable.
 docker-compose -f deploy/docker-compose.yml up -d
+export NOTIMULTI_API_KEY="$(docker-compose -f deploy/docker-compose.yml logs notimulti \
+  | sed -n 's/.* key: //p' | head -1)"
 
 # Build locally (uses current source/Dockerfile)
 docker-compose -f deploy/docker-compose.local.yml up -d --build
@@ -45,6 +44,9 @@ docker-compose -f deploy/docker-compose.local.yml up -d --build
 # Access the web UI
 open http://localhost:8080
 ```
+
+Already managing keys yourself? Set `CONFIG_AUTO_INIT=false` and provision
+`CONFIG_DIR/api-keys.json` (the server never rewrites an existing file).
 
 📖 **Full Docker Guide:** See [QUICKSTART.md](QUICKSTART.md)
 
@@ -73,9 +75,10 @@ go mod download
 cp .env.example .env
 # Edit .env with your configuration
 
-# Create configs/api-keys.json (see Authentication) or gated API
-# calls will return 503. Generate an entry with:
-#   go run ./cmd/keygen -id local
+# The first backend start creates configs/api-keys.json with one admin key
+# and prints it once to stdout (see Authentication). To provision it yourself,
+# set CONFIG_AUTO_INIT=false and generate an entry with:
+#   go run ./cmd/keygen -id local -admin
 
 # Set up frontend
 cd ../frontend
@@ -197,8 +200,17 @@ curl -H "X-API-Key: $NOTIMULTI_API_KEY" http://localhost:8080/api/v1/providers
 ```
 
 Keys live in `$CONFIG_DIR/api-keys.json` (`./configs/api-keys.json` locally,
-`/app/configs/api-keys.json` in the container). Create one entry per key; only
-entries with `"enabled": true` and a non-empty `key` are accepted:
+`/app/configs/api-keys.json` in the container). On a first start with no key
+file the server creates one containing a single admin key (id `initial-admin`)
+and prints that key **once** to stdout in a marked block; capture it then,
+because later starts are silent. The directory must be writable. Existing
+files are never modified, and an invalid file refuses startup rather than
+being repaired. Set `CONFIG_AUTO_INIT=false` to disable generation entirely
+when configuration is seeded from elsewhere. The generated key is ordinary —
+edit, disable or remove it like any other entry.
+
+Create one entry per key; only entries with `"enabled": true` and a non-empty
+`key` are accepted:
 
 ```json
 {
@@ -465,7 +477,8 @@ Create `backend/.env` from `.env.example`:
 | `PORT` | `8080` | HTTP port for the API and UI |
 | `LOG_LEVEL` | `INFO` | Log level: `DEBUG`, `INFO`, `WARN`, `ERROR` |
 | `LOG_FORMAT` | `json` | Log format: `json` or `text` |
-| `CONFIG_DIR` | `./configs` (container: `/app/configs`) | Provider configuration directory (also holds `api-keys.json`) |
+| `CONFIG_DIR` | `./configs` (container: `/app/configs`) | Provider configuration directory (also holds `api-keys.json` and `rate-limits.json`) |
+| `CONFIG_AUTO_INIT` | unset (bootstrap enabled) | First-run creation of a missing `api-keys.json` (one generated admin key, printed once) and `rate-limits.json` (defaults). `false`, `0` or `no` disables it; any other value keeps it enabled. |
 | `AUTH_DISABLED` | unset (authentication enabled) | Local-development escape hatch; `true` accepts every request without an API key and logs a startup warning. Never enable in production. |
 | `DB_PATH` | `./notimulti.db` (container: `/app/data/notifications.db`) | SQLite database file |
 | `STATUS_REFRESH_SECONDS` | `30` | Seconds between background provider status checks; clamped to the 5–300 range |
@@ -705,6 +718,7 @@ server {
 1. **API authentication:**
    - All endpoints except `/health`, `/ready`, `/docs`, and `/openapi.yaml` require the `X-API-Key` header.
    - Keep `api-keys.json` at mode `600` and rotate keys by editing the file; the watcher reloads it without a restart.
+   - A first start with bootstrap enabled prints one newly generated admin key to stdout (container/pod logs). Capture it once and treat those logs as sensitive; the key is never written to structured logs or the database. Deployments that seed configuration externally set `CONFIG_AUTO_INIT=false`.
    - Never enable `AUTH_DISABLED` outside local development. See [Authentication](#authentication).
 
 2. **File Permissions:**

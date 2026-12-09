@@ -19,8 +19,9 @@ services:
       - QUEUE_MAX_AGE=1h
     
     volumes:
-      # Mount local configs directory (read-only)
-      - ./configs:/app/configs:ro
+      # Mount local configs directory read-write: first-run bootstrap creates
+      # api-keys.json/rate-limits.json here, and Settings writes persist.
+      - ./configs:/app/configs
       # Mount local data directory for database persistence
       - ./data:/app/data
     

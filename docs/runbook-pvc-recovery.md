@@ -25,6 +25,11 @@ the volume — the Settings UI/API is the supported path for providers, and
     built-in defaults apply when it is absent.
   - `<provider-id>.json` — one file per provider (Telegram or email), including
     credentials.
+- The deployment sets `CONFIG_AUTO_INIT=false`. First-run bootstrap would otherwise create
+  a new `api-keys.json` (printing a fresh admin key into the pod log) and
+  `rate-limits.json` whenever the volume lacks them. Here a missing seed must surface as
+  `503` so a wiped volume or a broken Secret is visible instead of self-healing with a
+  credential nobody chose.
 - On every pod start the `seed-configs` init container mounts the
   `notimulti-config` Secret at `/seed` and runs
   `cp -n /seed/* /app/configs/ 2>/dev/null; true`. `cp -n` is no-clobber, so:

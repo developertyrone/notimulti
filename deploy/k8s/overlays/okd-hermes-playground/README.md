@@ -42,6 +42,14 @@ changes. On every pod start an init container runs `cp -n /seed/* /app/configs/`
 The PVC is not stored in git and is not backed up automatically. Back it up before deleting
 it or making bulk changes — see [Inspecting and backing up the volume](#inspecting-and-backing-up-the-volume).
 
+**First-run bootstrap is disabled here** (`CONFIG_AUTO_INIT=false` on the container).
+Outside the cluster, a start with no `api-keys.json` generates one containing a fresh admin
+key and prints that key once to stdout; with no limits file it also writes
+`rate-limits.json`. In this overlay configuration is seeded from the Secret, and a missing
+seed must be a visible failure — the pod serves gated requests with `503` — rather than a
+healthy pod that quietly minted new credentials into its log. `cp -n` never overwrites an
+existing file, so the same switch also keeps a re-seed from replacing UI edits.
+
 ## Deploy
 
 ```bash

@@ -11,12 +11,18 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/developertyrone/notimulti/internal/auth"
+	"github.com/developertyrone/notimulti/internal/bootstrap"
+	"github.com/developertyrone/notimulti/internal/ratelimit"
 )
 
 // serverBinary is built once per test run so every test drives the real
@@ -151,13 +157,32 @@ func runCheckConfig(t *testing.T, dir string, extraEnv map[string]string, args .
 	}
 }
 
+// lockedBuffer is a bytes.Buffer safe to read while the child process writes.
+// Tests need the generated admin key from stdout before the server is stopped.
+type lockedBuffer struct {
+	mu     sync.Mutex
+	buffer bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(data []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.Write(data)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buffer.String()
+}
+
 type serverProcess struct {
 	cmd     *exec.Cmd
 	done    chan struct{}
 	mu      sync.Mutex
 	waitErr error
-	stdout  *bytes.Buffer
-	stderr  *bytes.Buffer
+	stdout  *lockedBuffer
+	stderr  *lockedBuffer
 	port    string
 }
 
@@ -171,8 +196,8 @@ func startServerProcess(t *testing.T, dir string, extraEnv map[string]string, ar
 	proc := &serverProcess{
 		cmd:    cmd,
 		done:   make(chan struct{}),
-		stdout: &bytes.Buffer{},
-		stderr: &bytes.Buffer{},
+		stdout: &lockedBuffer{},
+		stderr: &lockedBuffer{},
 		port:   port,
 	}
 	cmd.Stdout = proc.stdout
@@ -660,4 +685,415 @@ func TestServerJSONReportPrintedOnce(t *testing.T) {
 	if reports != 1 {
 		t.Fatalf("saw %d JSON reports, want exactly 1\nstdout:\n%s", reports, proc.stdout.String())
 	}
+}
+
+func (p *serverProcess) waitForExit(t *testing.T) int {
+	t.Helper()
+
+	select {
+	case <-p.done:
+		return exitCodeOf(p.err())
+	case <-time.After(8 * time.Second):
+		t.Fatalf("server did not exit\nstdout:\n%s\nstderr:\n%s", p.stdout.String(), p.stderr.String())
+		return -1
+	}
+}
+
+const bootstrapBannerMarker = "generated an initial admin API key"
+
+func generatedAdminKey(t *testing.T, stdout string) string {
+	t.Helper()
+
+	if count := strings.Count(stdout, bootstrapBannerMarker); count != 1 {
+		t.Fatalf("saw the bootstrap banner %d times, want exactly 1\nstdout:\n%s", count, stdout)
+	}
+	for _, line := range strings.Split(stdout, "\n") {
+		if strings.HasPrefix(line, " key: ") {
+			return strings.TrimSpace(strings.TrimPrefix(line, " key: "))
+		}
+	}
+	t.Fatalf("bootstrap banner did not contain a key line\nstdout:\n%s", stdout)
+	return ""
+}
+
+func statusWithKey(t *testing.T, port, key string) int {
+	t.Helper()
+
+	request, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+port+"/api/v1/providers", nil)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	request.Header.Set("X-API-Key", key)
+	resp, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("GET providers: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}
+
+func createProviderWithKey(t *testing.T, port, key string) int {
+	t.Helper()
+
+	body := `{"id":"boot-telegram","type":"telegram","enabled":true,` +
+		`"config":{"bot_token":"123:token","default_chat_id":"42"}}`
+	request, err := http.NewRequest(http.MethodPost,
+		"http://127.0.0.1:"+port+"/api/v1/providers", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-API-Key", key)
+	resp, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("POST providers: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}
+
+func fileSnapshot(t *testing.T, dir string) map[string][]byte {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read dir %s: %v", dir, err)
+	}
+	snapshot := make(map[string][]byte, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			t.Fatalf("read %s: %v", entry.Name(), err)
+		}
+		snapshot[entry.Name()] = data
+	}
+	return snapshot
+}
+
+func TestServerBootstrapCreatesEssentialsAndPrintedKeyWorks(t *testing.T) {
+	dir := t.TempDir()
+
+	proc := startServerProcess(t, dir, nil)
+	proc.waitForHealth(t)
+
+	stdout := proc.stdout.String()
+	key := generatedAdminKey(t, stdout)
+	if count := strings.Count(stdout, key); count != 1 {
+		t.Fatalf("the admin key appears %d times on stdout, want exactly once\nstdout:\n%s", count, stdout)
+	}
+
+	keyData, err := os.ReadFile(filepath.Join(dir, auth.KeyFileName))
+	if err != nil {
+		t.Fatalf("read generated key file: %v", err)
+	}
+	entries, err := auth.ParseKeyFile(keyData)
+	if err != nil {
+		t.Fatalf("parse generated key file: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("generated %d key entries, want exactly 1: %s", len(entries), keyData)
+	}
+	entry := entries[0]
+	if entry.ID != bootstrap.InitialAdminKeyID || !entry.Enabled || !entry.Admin {
+		t.Fatalf("generated entry = %+v, want an enabled admin with id %q", entry, bootstrap.InitialAdminKeyID)
+	}
+	if entry.Key != key {
+		t.Fatal("the printed admin key is not the stored one")
+	}
+	if info, err := os.Stat(filepath.Join(dir, auth.KeyFileName)); err != nil {
+		t.Fatalf("stat key file: %v", err)
+	} else if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("%s mode = %o, want 600", auth.KeyFileName, mode)
+	}
+
+	limitsData, err := os.ReadFile(filepath.Join(dir, ratelimit.FileName))
+	if err != nil {
+		t.Fatalf("read generated limits file: %v", err)
+	}
+	limits, err := ratelimit.ParseConfig(limitsData)
+	if err != nil {
+		t.Fatalf("parse generated limits file: %v", err)
+	}
+	if !reflect.DeepEqual(limits, ratelimit.DefaultConfig()) {
+		t.Fatalf("generated limits = %+v, want the built-in defaults", limits)
+	}
+	if info, err := os.Stat(filepath.Join(dir, ratelimit.FileName)); err != nil {
+		t.Fatalf("stat limits file: %v", err)
+	} else if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("%s mode = %o, want 600", ratelimit.FileName, mode)
+	}
+
+	// Providers stay a deliberate act: only the two essentials were created.
+	names := make([]string, 0, 2)
+	entriesOnDisk, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read config dir: %v", err)
+	}
+	for _, entry := range entriesOnDisk {
+		names = append(names, entry.Name())
+	}
+	sort.Strings(names)
+	wantNames := []string{auth.KeyFileName, ratelimit.FileName}
+	if !reflect.DeepEqual(names, wantNames) {
+		t.Fatalf("config dir contains %v, want exactly %v (no provider stubs)", names, wantNames)
+	}
+
+	if status := statusWithKey(t, proc.port, key); status != http.StatusOK {
+		t.Fatalf("gated request with the generated key status = %d, want 200", status)
+	}
+	if status := createProviderWithKey(t, proc.port, key); status != http.StatusCreated {
+		t.Fatalf("admin provider write with the generated key status = %d, want 201", status)
+	}
+
+	if exit := proc.stop(t); exit != 0 {
+		t.Fatalf("exit code = %d, want 0\nstdout:\n%s\nstderr:\n%s", exit, proc.stdout.String(), proc.stderr.String())
+	}
+	stdout = proc.stdout.String()
+	for _, want := range []string{"verdict: ok", "created on first start"} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("startup output does not contain %q:\n%s", want, stdout)
+		}
+	}
+	if strings.Contains(proc.stderr.String(), key) {
+		t.Fatal("the admin key was written to stderr")
+	}
+
+	dbPath := filepath.Join(dir, "..", "notimulti-test.db")
+	if dbData, err := os.ReadFile(dbPath); err == nil && bytes.Contains(dbData, []byte(key)) {
+		t.Fatal("the admin key was written to the database")
+	}
+}
+
+func TestServerBootstrapSecondStartChangesNothing(t *testing.T) {
+	dir := t.TempDir()
+
+	first := startServerProcess(t, dir, nil)
+	first.waitForHealth(t)
+	key := generatedAdminKey(t, first.stdout.String())
+	if exit := first.stop(t); exit != 0 {
+		t.Fatalf("first start exit code = %d, want 0", exit)
+	}
+
+	before := fileSnapshot(t, dir)
+
+	second := startServerProcess(t, dir, nil)
+	second.waitForHealth(t)
+	if exit := second.stop(t); exit != 0 {
+		t.Fatalf("second start exit code = %d, want 0\nstdout:\n%s", exit, second.stdout.String())
+	}
+
+	secondStdout := second.stdout.String()
+	if strings.Contains(secondStdout, bootstrapBannerMarker) {
+		t.Fatalf("second start printed the bootstrap banner again:\n%s", secondStdout)
+	}
+	if strings.Contains(secondStdout, key) {
+		t.Fatalf("second start printed key material again:\n%s", secondStdout)
+	}
+
+	after := fileSnapshot(t, dir)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("second start changed the configuration files:\nbefore: %v\nafter:  %v", before, after)
+	}
+}
+
+func TestServerBootstrapLeavesExistingFilesUntouched(t *testing.T) {
+	dir := t.TempDir()
+	writeProcFile(t, dir, auth.KeyFileName, procValidKeys)
+	writeProcFile(t, dir, ratelimit.FileName, procCanonicalLimits)
+	before := fileSnapshot(t, dir)
+
+	proc := startServerProcess(t, dir, nil)
+	proc.waitForHealth(t)
+	if exit := proc.stop(t); exit != 0 {
+		t.Fatalf("exit code = %d, want 0\nstdout:\n%s", exit, proc.stdout.String())
+	}
+
+	stdout := proc.stdout.String()
+	if strings.Contains(stdout, bootstrapBannerMarker) {
+		t.Fatalf("startup printed a key beside existing files:\n%s", stdout)
+	}
+	after := fileSnapshot(t, dir)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("startup changed existing files:\nbefore: %v\nafter:  %v", before, after)
+	}
+}
+
+func TestServerBootstrapDoesNotRepairInvalidKeyFile(t *testing.T) {
+	dir := t.TempDir()
+	invalid := `{"keys": [`
+	writeProcFile(t, dir, auth.KeyFileName, invalid)
+
+	proc := startServerProcess(t, dir, nil)
+	if exit := proc.waitForExit(t); exit != 1 {
+		t.Fatalf("exit code = %d, want 1\nstdout:\n%s\nstderr:\n%s", exit, proc.stdout.String(), proc.stderr.String())
+	}
+
+	stdout := proc.stdout.String()
+	if strings.Contains(stdout, bootstrapBannerMarker) {
+		t.Fatalf("startup printed a key beside an invalid key file:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "verdict: refuse") {
+		t.Fatalf("startup did not report the refusal verdict:\n%s", stdout)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, auth.KeyFileName)); err != nil {
+		t.Fatalf("read key file: %v", err)
+	} else if string(got) != invalid {
+		t.Fatalf("invalid key file was modified: %q", got)
+	}
+	assertPortFree(t, proc.port)
+}
+
+func TestServerBootstrapDisabledCreatesNothing(t *testing.T) {
+	dir := t.TempDir()
+	port := freePort(t)
+
+	cmd := exec.Command(serverBinary)
+	cmd.Env = testEnv(dir, map[string]string{"CONFIG_AUTO_INIT": "false", "PORT": port})
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+	if code := exitCodeOf(err); code != 1 {
+		t.Fatalf("exit code = %d, want 1\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
+	}
+	if strings.Contains(stdout.String(), bootstrapBannerMarker) {
+		t.Fatalf("bootstrap generated a key while disabled:\n%s", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "verdict: refuse") {
+		t.Fatalf("stdout does not report the refusal verdict:\n%s", stdout.String())
+	}
+	if names := directoryNames(t, dir); len(names) != 0 {
+		t.Fatalf("CONFIG_AUTO_INIT=false still created %v", names)
+	}
+	assertPortFree(t, port)
+}
+
+func TestServerBootstrapDisabledDoesNotCreateMissingConfigDir(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "configs")
+	port := freePort(t)
+
+	cmd := exec.Command(serverBinary)
+	cmd.Env = testEnv(dir, map[string]string{"CONFIG_AUTO_INIT": "false", "PORT": port})
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+	if code := exitCodeOf(err); code != 1 {
+		t.Fatalf("exit code = %d, want 1\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
+	}
+	if _, statErr := os.Stat(dir); !os.IsNotExist(statErr) {
+		t.Fatalf("CONFIG_AUTO_INIT=false created the missing config directory %s", dir)
+	}
+	assertPortFree(t, port)
+}
+
+func TestServerBootstrapNonWritableDirectoryServes503(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permissions")
+	}
+
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatalf("make config directory read-only: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+
+	proc := startServerProcess(t, dir, nil)
+	proc.waitForHealth(t)
+
+	stdout := proc.stdout.String()
+	if strings.Contains(stdout, bootstrapBannerMarker) {
+		t.Fatalf("bootstrap printed a key it could not store:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "bootstrap failed") {
+		t.Fatalf("startup did not log the bootstrap failure:\n%s", stdout)
+	}
+	if status := statusWithKey(t, proc.port, "nm_anything"); status != http.StatusServiceUnavailable {
+		t.Fatalf("gated request status = %d, want 503 with no key file", status)
+	}
+
+	if exit := proc.stop(t); exit != 0 {
+		t.Fatalf("exit code = %d, want 0\nstdout:\n%s", exit, proc.stdout.String())
+	}
+	if names := directoryNames(t, dir); len(names) != 0 {
+		t.Fatalf("a failed bootstrap created %v", names)
+	}
+}
+
+func TestServerBootstrapCreatesMissingConfigDirectory(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "configs")
+
+	proc := startServerProcess(t, dir, nil)
+	proc.waitForHealth(t)
+
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatalf("config directory was not created: %v", err)
+	}
+	if !info.IsDir() {
+		t.Fatalf("%s is not a directory", dir)
+	}
+	if mode := info.Mode().Perm(); mode != 0o700 {
+		t.Fatalf("created config directory mode = %o, want 700", mode)
+	}
+	for _, name := range []string{auth.KeyFileName, ratelimit.FileName} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("%s was not created: %v", name, err)
+		}
+	}
+	if exit := proc.stop(t); exit != 0 {
+		t.Fatalf("exit code = %d, want 0\nstdout:\n%s", exit, proc.stdout.String())
+	}
+}
+
+func TestServerBootstrapSuppressedByNearMissKeyFilename(t *testing.T) {
+	for _, name := range []string{"api_keys.json", "API-KEYS.JSON", "apikeys.json"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeProcFile(t, dir, name, procValidKeys)
+
+			proc := startServerProcess(t, dir, nil)
+			if exit := proc.waitForExit(t); exit != 1 {
+				t.Fatalf("exit code = %d, want 1\nstdout:\n%s", exit, proc.stdout.String())
+			}
+			assertPortFree(t, proc.port)
+
+			stdout := proc.stdout.String()
+			if strings.Contains(stdout, bootstrapBannerMarker) {
+				t.Fatalf("bootstrap ran beside a near-miss key file:\n%s", stdout)
+			}
+			for _, want := range []string{name, auth.KeyFileName, "rename"} {
+				if !strings.Contains(stdout, want) {
+					t.Fatalf("stdout does not contain %q:\n%s", want, stdout)
+				}
+			}
+			if names := directoryNames(t, dir); !reflect.DeepEqual(names, []string{name}) {
+				t.Fatalf("config dir contains %v, want only the near-miss file", names)
+			}
+		})
+	}
+}
+
+func directoryNames(t *testing.T, dir string) []string {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read dir %s: %v", dir, err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	sort.Strings(names)
+	return names
 }
