@@ -2,7 +2,10 @@ version: '3.8'
 
 services:
   notimulti:
-    image: developertyrone/notimulti:1.0.2
+    # Pin an explicit tag — never :latest. Override with NOTIMULTI_TAG=… when
+    # you want a specific release; the default tracks the newest image that
+    # carries first-run bootstrap (see docs/tickets/FEATURE_CONFIG_BOOTSTRAP.md).
+    image: developertyrone/notimulti:${NOTIMULTI_TAG:-1.0.45}
     container_name: notimulti-server
     
     ports:
