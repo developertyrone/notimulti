@@ -37,6 +37,10 @@ Existing files are never touched, invalid files are never repaired, and write fa
 16. As a newcomer, I want the quickstart to describe the one-step path, so that I can go from image to first notification without reading source.
 17. As a maintainer, I want the bootstrap in one place with one responsibility, so that "generate if missing" logic is not scattered across startup code.
 18. As a maintainer, I want the bootstrap covered by startup-level tests, so that a regression in the fail-closed path is caught before release.
+19. As the operator, I want a misnamed key file to stop the server with a message naming the expected filename, so that I fix a typo instead of debugging `503`s and provider validation errors.
+20. As the operator, I want that check to run *before* bootstrap, so the server never mints a fresh admin key beside the key file I actually wrote.
+21. As the operator, I want the same diagnosis reported by a running server when the file is renamed into place, so I learn about it without restarting.
+22. As the operator, I want a misnamed limits file to stay harmless (defaults apply), so a typo in the optional file cannot stop the service.
 
 ## Implementation Decisions
 
@@ -84,6 +88,21 @@ Suggested block (wording may change; shape may not):
 - Bootstrap's only write condition is `os.Stat` → `IsNotExist`. Any other outcome (invalid JSON, failed validation, unreadable file) is reported by the components that already own validation and is **not** acted on.
 - A failed write (permissions, disk) logs the path and error and leaves the file absent; it never falls back to writing somewhere else.
 
+### Configuration diagnostics: near-miss key filenames (Round 27)
+
+Observed in the field: a real deployment placed `api_keys.json` (underscore) in the config directory. The key store looks up `api-keys.json` exactly, found nothing, and failed closed with `503 "no API keys configured"`. Meanwhile the provider loader globbed the same file, tried to parse it as a provider, and logged `validation failed: id: ID is required`. Three misleading signals — wrong file, wrong component, wrong field — for a one-character typo.
+
+Decisions:
+
+- **Startup refuses to run** when the config directory contains a near-miss of the key filename while `api-keys.json` is absent. Refusal means: log the error, exit non-zero, do not serve.
+- Near-miss definition: the filename, lowercased and with `_` normalised to `-`, equals `api-keys.json`, or lowercasing it alone equals `apikeys.json`. So `api_keys.json`, `API-KEYS.json`, `Api_Keys.JSON` and `apikeys.json` all match. A legitimate provider file cannot collide: provider ids must match `^[a-z0-9][a-z0-9-]{1,62}$` and the comparison requires the full name to normalise to the key filename.
+- The error names both paths and the fix, e.g.:
+  `config: found /app/configs/api_keys.json but the key file must be named api-keys.json; rename it (mv api_keys.json api-keys.json) and restart`
+- **This check runs before bootstrap.** If it ran after, a near-miss would leave `api-keys.json` absent, bootstrap would mint a brand-new admin key beside the operator's real one, and the operator would be handed a credential that is not the one they intended. Near-miss wins; bootstrap does not fire.
+- Only the key file gets this treatment. `rate_limits.json` legitimately uses an underscore, so an `api-keys`-style normalisation for it would be wrong; a misnamed limits file simply falls back to defaults, which is safe and already logged by the limiter.
+- At runtime (file appears or is renamed while the server runs), the watcher logs the same diagnostic at error level and keeps serving — it cannot exit, and refusing to read a file it never promises to read is the correct behaviour.
+- The check applies regardless of `CONFIG_AUTO_INIT`: an operator who disabled bootstrap still deserves the diagnosis.
+
 ### Cluster overlay
 
 - `deploy/k8s/overlays/okd-hermes-playground` sets `CONFIG_AUTO_INIT=false` on the container. Configuration there is a PVC seeded from a Secret; a missing seed must surface as `503`, not as a fresh admin key in pod logs.
@@ -106,6 +125,9 @@ Tests assert externally visible effects: files on disk, HTTP status codes, and w
   - A pre-existing **invalid** `api-keys.json` is untouched and gated endpoints return `503` (existing fail-closed behaviour).
   - `CONFIG_AUTO_INIT=false` on an empty directory creates nothing and gated endpoints return `503`.
   - A non-writable directory logs the failure and serves `503`, without crashing or printing a key.
+  - **Near-miss (Round 27):** a directory containing `api_keys.json` (and no `api-keys.json`) makes the process **exit non-zero** with a message naming both paths; it must not bootstrap, must not print a key, and must not serve. Same for `API-KEYS.JSON` and `apikeys.json`.
+  - A directory containing only `rate_limits_bad_name.json` still starts, uses default limits, and does not stop.
+  - A legitimate provider whose id happens to contain "apikeys" (e.g. `api-keys-backup.json` is *not* a provider id, so test with a valid id such as `apikey-store.json`) still loads as a provider — proving the near-miss matcher does not over-trigger.
 - **Prior art:** the integration harnesses that build the real router with a temp `CONFIG_DIR` (`tests/integration/provider_update_test.go`, `auth_watcher_test.go`), and the key-store tests for the fail-closed path.
 - **Stdout assertions** must capture the process's stdout, not the logger, so "printed once and never logged" is genuinely proven.
 
@@ -122,3 +144,4 @@ Tests assert externally visible effects: files on disk, HTTP status codes, and w
 - **The trade this accepts, stated plainly:** an auto-generated admin key on stdout is a credential in a place logs usually end up — CI output, `docker logs`, pod logs. The design prints it once, keeps it out of structured logs, and disables the behaviour on the cluster; it does not pretend the exposure is zero. The release notes must say so.
 - **The dangerous silent case** is a deployment with bootstrap enabled whose configuration seed breaks: it looks healthy and holds a new admin key. That is why the kill switch exists and why the cluster sets it.
 - **Wording of the banner is a UX decision**, but it must always contain: the id, the key, the "shown once" warning, and the file to edit afterwards.
+- **Field evidence behind the near-miss rule (Round 27):** a real docker-compose deployment ran `api_keys.json` (underscore). The symptom was a healthy container with `/ready` green, `503 "no API keys configured"` on every API call, and a provider-loader warning about a missing `id` — none of which named the actual mistake. The cost of that diagnosis was hours; the cost of the check is one filename comparison at startup.

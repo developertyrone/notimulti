@@ -37,3 +37,4 @@ Rules:
 - **A wiped PVC with a working Secret seed is fine** (the seed restores the file), but a wiped PVC *without* a seed would, with bootstrap enabled, mint a new admin key and appear healthy. The kill switch exists precisely to make that failure mode visible instead of convenient.
 - Anyone running the image locally now starts with working, authenticated API access and one admin credential to copy. Rotation is a normal `keygen` + edit of `api-keys.json`, unchanged.
 - The bootstrap is idempotent and silent on subsequent starts: files exist, nothing is printed, nothing is written.
+- **A near-miss key filename blocks bootstrap entirely** (Round 27). If the directory holds `api_keys.json` but not `api-keys.json`, startup refuses with an explicit message instead of generating a new key. Otherwise bootstrap would hand the operator a fresh admin credential beside the file they already wrote — the worst possible outcome of a deliberate action, dressed as success.
