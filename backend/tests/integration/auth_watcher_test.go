@@ -71,6 +71,42 @@ func waitForCondition(t *testing.T, timeout time.Duration, description string, c
 	t.Fatalf("timed out waiting for %s", description)
 }
 
+func TestWatcherDoesNotLoadNearMissKeyFileAsProvider(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping integration test in short mode")
+	}
+
+	testDir := t.TempDir()
+	logs := &syncBuffer{}
+	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	registry := providers.NewRegistry()
+	registry.SetLogger(logger)
+
+	watcher, err := config.NewWatcher(testDir, registry, logger)
+	if err != nil {
+		t.Fatalf("create watcher: %v", err)
+	}
+	watcher.Start()
+	defer stopWatcher(t, watcher)
+
+	// Provider-shaped content proves the name check stops the file being
+	// registered: without it this is a valid provider called near-miss-provider.
+	writeWatcherKeyFile(t, filepath.Join(testDir, "api_keys.json"), `{
+		"id": "near-miss-provider",
+		"type": "telegram",
+		"enabled": true,
+		"config": {"bot_token": "123:token", "default_chat_id": "42"}
+	}`)
+
+	waitForCondition(t, 3*time.Second, "near-miss key filename diagnostic", func() bool {
+		return strings.Contains(logs.String(), "misspelled API key file")
+	})
+	if _, err := registry.Get("near-miss-provider"); err == nil {
+		t.Fatal("near-miss key file was registered as a provider")
+	}
+}
+
 func TestWatcherReloadsAPIKeysWithoutRestart(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping integration test in short mode")

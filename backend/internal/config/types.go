@@ -13,6 +13,11 @@ type ProviderConfig struct {
 	Enabled  bool                   `json:"enabled"`
 	Config   map[string]interface{} `json:"config"`
 	Checksum string                 `json:"-"` // SHA256 hash of config content
+
+	// SourceFile is the base name of the file the config was loaded from. It
+	// is never serialized and is used by diagnostics to name the file behind a
+	// valid configuration.
+	SourceFile string `json:"-"`
 }
 
 // ComputeChecksum calculates SHA256 hash of the configuration

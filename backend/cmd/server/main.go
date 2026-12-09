@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/developertyrone/notimulti/internal/auth"
 	"github.com/developertyrone/notimulti/internal/config"
 	"github.com/developertyrone/notimulti/internal/delivery"
+	"github.com/developertyrone/notimulti/internal/diagnostics"
 	"github.com/developertyrone/notimulti/internal/logging"
 	"github.com/developertyrone/notimulti/internal/providers"
 	"github.com/developertyrone/notimulti/internal/ratelimit"
@@ -40,12 +42,63 @@ const (
 )
 
 func main() {
+	checkConfig := flag.Bool("check-config", false,
+		"validate the configuration directory, print the report, and exit (0 clean, 1 fatal, 2 degraded)")
+	jsonReport := flag.Bool("json", false, "print the configuration report as JSON")
+	flag.Parse()
+
 	// Load environment variables from .env file (if exists)
 	_ = godotenv.Load()
+
+	// T070: Use CONFIG_DIR environment variable with default
+	configDir := os.Getenv("CONFIG_DIR")
+	if configDir == "" {
+		configDir = "/app/configs" // Default for container
+	}
+
+	// AUTH_DISABLED deliberately downgrades the zero-enabled-keys fatal: that
+	// mode is defined to serve without keys.
+	authDisabled, authErr := auth.DisabledFromValue(os.Getenv("AUTH_DISABLED"))
+	if authErr != nil {
+		authDisabled = false
+	}
+
+	// Diagnose the whole configuration once, before any side effect. In check
+	// mode this is the entire process; on a normal start it decides whether the
+	// process may serve and supplies the provider list and limits to apply.
+	result := diagnostics.Check(diagnostics.Options{
+		ConfigDir:        configDir,
+		BootstrapEnabled: config.AutoInitEnabledFromValue(os.Getenv("CONFIG_AUTO_INIT")),
+		AuthDisabled:     authDisabled,
+	})
+
+	if *checkConfig {
+		writeConfigurationReport(result.Report, *jsonReport)
+		os.Exit(result.Report.ExitCode())
+	}
+
+	// Print the report before the structured logger starts so --json output
+	// begins with exactly one parseable report line.
+	writeConfigurationReport(result.Report, *jsonReport)
+	if result.Report.Verdict == diagnostics.VerdictRefuse {
+		fmt.Fprintf(os.Stderr, "configuration is invalid; refusing to start (%d fatal problem(s))\n",
+			result.Report.Counts.Fatal)
+		os.Exit(1)
+	}
 
 	// Initialize logger
 	logger := logging.InitLogger()
 	logger.Info("Starting notification server", "version", Version)
+	if authErr != nil {
+		logger.Warn("Invalid AUTH_DISABLED value; authentication remains enabled",
+			"value", os.Getenv("AUTH_DISABLED"),
+			"error", authErr)
+	}
+	if result.Report.Verdict == diagnostics.VerdictDegraded {
+		logger.Warn("Configuration degraded; the server will start with the problems reported above",
+			"errors", result.Report.Counts.Error,
+			"warnings", result.Report.Counts.Warn)
+	}
 
 	// Initialize database
 	// T070: Use DB_PATH environment variable with default
@@ -73,22 +126,8 @@ func main() {
 	// Enforce notification log retention (once now, then daily)
 	retention := startRetention(repo, retentionDaysFromEnv(logger), logger)
 
-	// Load provider configurations
-	// T070: Use CONFIG_DIR environment variable with default
-	configDir := os.Getenv("CONFIG_DIR")
-	if configDir == "" {
-		configDir = "/app/configs" // Default for container
-	}
-
 	// Load API keys. Fail closed: zero keys refuses API requests unless the
 	// operator explicitly disables authentication for local development.
-	authDisabled, err := auth.DisabledFromValue(os.Getenv("AUTH_DISABLED"))
-	if err != nil {
-		logger.Warn("Invalid AUTH_DISABLED value; authentication remains enabled",
-			"value", os.Getenv("AUTH_DISABLED"),
-			"error", err)
-	}
-
 	keyStore := auth.NewStore(filepath.Join(configDir, auth.KeyFileName), logger)
 	if err := keyStore.Reload(); err != nil {
 		logger.Error("API key file could not be loaded; API requests will be refused",
@@ -99,15 +138,16 @@ func main() {
 		logger.Warn("AUTH_DISABLED is enabled: API authentication is disabled; all requests are accepted without a key",
 			"key_file", keyStore.Path())
 	} else if keyStore.Count() == 0 {
-		logger.Error("No API keys configured; gated API requests will be refused with 503 until a key is added or AUTH_DISABLED=true",
+		// The report said at least one key was enabled; the file changed
+		// between validation and load. Refuse rather than serve 503s.
+		logger.Error("No enabled API keys after reload; refusing to start",
 			"key_file", keyStore.Path())
+		os.Exit(1)
 	}
 
-	loader := config.NewLoader(configDir)
-	configs, err := loader.LoadAll()
-	if err != nil {
-		logger.Warn("Failed to load configurations", "error", err)
-	}
+	// Provider configurations were validated by the report above; invalid
+	// files are already excluded and duplicate ids refused startup.
+	configs := result.Providers
 
 	// Create provider registry
 	registry := providers.NewRegistry()
@@ -181,20 +221,17 @@ func main() {
 
 	logger.Info("Provider registry initialized", "count", registry.Count())
 
-	// Both limits always have a value: the limiters start with the built-in
-	// defaults and rate_limits.json is applied on top, so a missing or invalid
-	// file still leaves the server protected. The reloader keeps the limiters
-	// live and is also wired to the watcher below.
+	// The report already resolved the limits file (canonical wins over legacy)
+	// and supplied the parsed configuration; invalid files refused startup, so
+	// both limiters start with the intended values. The reloader keeps them
+	// live and is wired to the watcher below.
 	clock := ratelimit.RealClock{}
-	rateLimiter := ratelimit.NewLimiter(ratelimit.DefaultAPIConfig(), clock)
-	providerRateLimiter := ratelimit.NewProviderLimiter(ratelimit.DefaultProvidersConfig(), clock)
+	rateLimiter := ratelimit.NewLimiter(result.Limits.API, clock)
+	providerRateLimiter := ratelimit.NewProviderLimiter(result.Limits.Providers, clock)
 	rateLimitReloader := ratelimit.NewReloader(configDir, rateLimiter, providerRateLimiter, logger,
 		ratelimit.WithKnownKeys(keyStore.IDs),
 		ratelimit.WithKnownProviders(providerIDs(registry)),
 	)
-	// On startup an invalid file keeps the built-in defaults; the reloader logs
-	// the offending field and value at error and the server continues.
-	_ = rateLimitReloader.Reload()
 
 	// Start the delivery pipeline: persisted ids flow through a bounded queue
 	// into a fixed worker pool. Queue pressure degrades throughput, never
@@ -312,6 +349,20 @@ func main() {
 	}
 
 	logger.Info("Server stopped")
+}
+
+// writeConfigurationReport renders the aggregated report to stdout, human or
+// JSON. A write failure is reported to stderr but never changes the verdict.
+func writeConfigurationReport(report diagnostics.Report, asJSON bool) {
+	var err error
+	if asJSON {
+		err = report.WriteJSON(os.Stdout)
+	} else {
+		err = report.WriteHuman(os.Stdout)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "failed to write configuration report: %v\n", err)
+	}
 }
 
 // logCleaner is the slice of the repository the retention runner needs.

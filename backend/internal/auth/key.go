@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 const (
@@ -59,6 +60,24 @@ func MaskKey(key string) string {
 // by exact base name so provider configs with similar names still load.
 func IsKeyFile(path string) bool {
 	return filepath.Base(path) == KeyFileName
+}
+
+// IsNearMissKeyFile reports whether path's base name is a likely typo of the
+// key filename. The comparison lowercases the name and normalises underscores
+// to hyphens, so api_keys.json, API-KEYS.json and Api_Keys.JSON all match. The
+// hyphen-less apikeys.json matches too. The canonical name itself, prefixed
+// lookalikes and files with suffixes do not.
+func IsNearMissKeyFile(path string) bool {
+	base := filepath.Base(path)
+	if base == KeyFileName {
+		return false
+	}
+
+	lower := strings.ToLower(base)
+	if lower == "apikeys.json" {
+		return true
+	}
+	return strings.ReplaceAll(lower, "_", "-") == KeyFileName
 }
 
 // DisabledFromValue parses the AUTH_DISABLED environment value. An empty

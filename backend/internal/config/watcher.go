@@ -194,6 +194,16 @@ func (d *debouncer) debounce(path string) {
 
 // handleFileChange processes a file change after debouncing
 func (w *Watcher) handleFileChange(path string) {
+	// A near-miss spelling of the key filename is never a provider, and it is
+	// not the file the key store reads either. Report the same diagnosis
+	// startup uses and keep serving; reload cannot exit.
+	if auth.IsNearMissKeyFile(path) {
+		w.logger.Error("Configuration file looks like a misspelled API key file; it will not be loaded",
+			"found", path,
+			"expected", filepath.Join(w.configDir, auth.KeyFileName))
+		return
+	}
+
 	// The key and limits files live in the same watched directory but are not
 	// provider configs; reload them instead of the provider registry.
 	if auth.IsKeyFile(path) {

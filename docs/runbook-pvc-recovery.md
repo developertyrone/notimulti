@@ -21,6 +21,8 @@ the volume — the Settings UI/API is the supported path for providers, and
   storage class `main-ssd`), mounted read-write in the `notimulti` container.
 - The volume holds:
   - `api-keys.json` — API keys, the `enabled` flag and the optional `admin` flag.
+  - `rate-limits.json` — optional key quotas and provider send rates; the
+    built-in defaults apply when it is absent.
   - `<provider-id>.json` — one file per provider (Telegram or email), including
     credentials.
 - On every pod start the `seed-configs` init container mounts the
@@ -56,6 +58,20 @@ directory before reading or editing it:
 mkdir -p ./notimulti-config-backup && chmod 700 ./notimulti-config-backup
 oc cp "$NS/$POD":/app/configs/api-keys.json ./notimulti-config-backup/api-keys.json
 chmod 600 ./notimulti-config-backup/api-keys.json
+```
+
+## Validating configuration before a restart
+
+`--check-config` prints the same aggregated report the next pod start would
+print, then exits without serving. It writes nothing, opens no database and
+binds no port. Run the binary directly — the entrypoint creates directories and
+fixes ownership, which check mode deliberately never does:
+
+```bash
+oc exec -n "$NS" "$POD" -- /app/server --check-config
+
+# Exit codes: 0 clean, 1 fatal (the pod would refuse to start), 2 degraded.
+# Add --json for the machine-readable report used by deploy gates.
 ```
 
 ## Backing up
