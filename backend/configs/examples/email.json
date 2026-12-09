@@ -1,0 +1,15 @@
+{
+  "id": "email-smtp",
+  "type": "email",
+  "enabled": true,
+  "config": {
+    "host": "smtp.example.com",
+    "port": 587,
+    "username": "notifications@example.com",
+    "password": "REPLACE_WITH_SMTP_PASSWORD",
+    "from": "notifications@example.com",
+    "use_tls": true,
+    "timeout_seconds": 30,
+    "test_recipient": "you@example.com"
+  }
+}

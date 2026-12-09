@@ -1,172 +1,110 @@
-# Provider Configuration Guide
+# Configuration directory
 
-## Quick Start
+The server reads everything in this directory at startup and re-reads it when files change — no restart. **Four kinds of file live here**, distinguished by name and shape:
 
-Sample configuration files are provided in this directory:
-- `telegram-example.json` - Telegram bot configuration template
-- `email-example.json` - Email/SMTP configuration template
+| File | Purpose | Loaded by |
+|---|---|---|
+| `<provider-id>.json` | One provider instance (Telegram or email) | provider loader + watcher |
+| `api-keys.json` | Valid API keys, send-only and admin | key store |
+| `rate_limits.json` | Key quotas and provider send rates | rate limiter |
+| anything else | Ignored | — |
 
-**To use them:**
-1. Copy and rename (e.g., `cp telegram-example.json telegram-prod.json`)
-2. Replace placeholder values with your real credentials
-3. Save - the server auto-detects and loads the provider!
+`api-keys.json` and `rate_limits.json` are recognised by their exact names and are never treated as providers. Any other `.json` file is a provider and must validate.
 
-## Configuration Examples
+Ready-to-copy samples live in [`examples/`](examples/) — they are deliberately in a subdirectory so the server does not try to load them:
 
-### Telegram Bot
+- [`examples/telegram.json`](examples/telegram.json)
+- [`examples/email.json`](examples/email.json)
+- [`examples/api-keys.json`](examples/api-keys.json)
+- [`examples/rate_limits.json`](examples/rate_limits.json)
+
+## Provider file
 
 ```json
 {
   "id": "telegram-main",
   "type": "telegram",
   "enabled": true,
-  "config": {
-    "bot_token": "123456789:ABCdefGHIjklMNOpqrsTUVwxyz",
-    "default_chat_id": "-1001234567890",
-    "parse_mode": "HTML",
-    "timeout_seconds": 30
+  "config": { }
+}
+```
+
+`id` must be unique across the directory, lowercase letters/digits/hyphens, max 63 characters. `type` is `telegram` or `email`. `enabled: false` keeps the provider configured and visible but stops all delivery through it. `id` and `type` cannot be changed after creation (rename = create a new provider and delete the old one).
+
+### Telegram `config`
+
+| Field | Required | Notes |
+|---|---|---|
+| `bot_token` | yes | From `@BotFather` — `/newbot` |
+| `default_chat_id` | yes | Numeric chat id (negative for groups) or `@channelname` |
+| `parse_mode` | no | `HTML` or `Markdown` |
+| `timeout_seconds` | no | Per-send timeout; default from server policy |
+| `api_endpoint` | no | Override for a local Bot API server |
+
+Getting the chat id: message the bot, then read `https://api.telegram.org/bot<TOKEN>/getUpdates` and take `"chat":{"id": …}`.
+
+### Email `config`
+
+| Field | Required | Notes |
+|---|---|---|
+| `host`, `port` | yes | SMTP server; 587 (STARTTLS) or 465 (implicit TLS) |
+| `username`, `password` | yes | For Gmail use an **app password**, never the account password |
+| `from` | yes | Envelope/header sender |
+| `use_tls` | no | `true` → mandatory TLS; `false`/absent → opportunistic STARTTLS |
+| `timeout_seconds` | no | Per-send timeout |
+| `test_recipient` | no | Default recipient for the UI's Test button |
+
+## `api-keys.json`
+
+```json
+{
+  "keys": [
+    { "id": "cron-sender", "key": "nm_…", "enabled": true },
+    { "id": "hermes-admin", "key": "nm_…", "enabled": true, "admin": true }
+  ]
+}
+```
+
+- Generate entries with `go run ./cmd/keygen -id <id>` (add `-admin` for an admin key). It prints a ready-to-paste entry.
+- **Send-only** keys (no `admin`) can read everything and send notifications.
+- **Admin** keys (`"admin": true`) can additionally create, edit, enable/disable and delete providers through the API/UI. Without an admin key the Settings page is read-only.
+- Keys are compared in constant time and hot-reload — add, disable or remove an entry and it takes effect immediately.
+- With no enabled keys, gated endpoints return `503` while `/health` and `/ready` stay available. `AUTH_DISABLED=true` exists for local development only.
+
+## `rate_limits.json`
+
+```json
+{
+  "api": {
+    "default": { "requests_per_minute": 60, "burst": 10 },
+    "keys": { "cron-sender": { "requests_per_minute": 30, "burst": 5 } }
+  },
+  "providers": {
+    "default": { "sends_per_minute": 30, "burst": 10 },
+    "instances": { "telegram-main": { "sends_per_minute": 20, "burst": 5 } }
   }
 }
 ```
 
-**How to get credentials:**
-1. Message `@BotFather` on Telegram and send `/newbot`
-2. Follow instructions to get your bot token
-3. Start chat with your bot or add to a group
-4. Visit `https://api.telegram.org/bot<YOUR_TOKEN>/getUpdates`
-5. Find `"chat":{"id": ...}` in the response for your chat ID
+- Two independent token buckets: one per API key, one per provider instance.
+- **API over the limit** → `429` with `Retry-After`; the request is refused before any work happens. Health/readiness/docs are exempt.
+- **Provider over the limit** → the notification is **deferred** (rescheduled, attempt count untouched), never failed.
+- Omit the file entirely to use the defaults shown above. Ranges: rate `1…6000`, burst `1…1000`. A malformed file keeps the last good limits and logs the offending field — it never silently disables limiting.
+- Limits are **per server process**. One replica means exact; two replicas double the effective ceiling.
 
-### Email (Gmail)
+## Editing by hand vs through the UI
 
-```json
-{
-  "id": "email-smtp",
-  "type": "email",
-  "enabled": true,
-  "config": {
-    "host": "smtp.gmail.com",
-    "port": 587,
-    "username": "your-email@gmail.com",
-    "password": "your-app-password",
-    "from": "your-email@gmail.com",
-    "use_tls": true,
-    "timeout_seconds": 30
-  }
-}
-```
+Both are supported and equally valid — the file is the source of truth, and the UI writes these same files atomically. A hand edit and a UI edit cannot diverge.
 
-**For Gmail:**
-1. Enable 2FA on your Google account
-2. Visit https://myaccount.google.com/apppasswords
-3. Generate app password (16 characters)
-4. Use that as the password
-
-### Other SMTP Providers
-
-**SendGrid**:
-```json
-{
-  "host": "smtp.sendgrid.net",
-  "port": 587,
-  "username": "apikey",
-  "password": "YOUR_SENDGRID_API_KEY",
-  "from": "noreply@yourdomain.com"
-}
-```
-
-**Mailgun**:
-```json
-{
-  "host": "smtp.mailgun.org",
-  "port": 587,
-  "username": "postmaster@your-domain.mailgun.org",
-  "password": "YOUR_MAILGUN_PASSWORD",
-  "from": "noreply@yourdomain.com"
-}
-```
-
-**AWS SES**:
-```json
-{
-  "host": "email-smtp.us-east-1.amazonaws.com",
-  "port": 587,
-  "username": "YOUR_SMTP_USERNAME",
-  "password": "YOUR_SMTP_PASSWORD",
-  "from": "verified-email@yourdomain.com"
-}
-```
-
-## Testing Without Real Credentials
-
-If you just want to test the UI without sending real notifications:
-
-1. **Use Mailtrap.io** (free email testing):
-   - Sign up at https://mailtrap.io
-   - Get SMTP credentials from inbox settings
-   - Emails will be captured in Mailtrap instead of being sent
-
-2. **Use a test Telegram bot**:
-   - You still need a real bot token from @BotFather
-   - But you can use your own chat as the recipient
-   - This is safe for testing
-
-## File Watcher
-
-The server watches this `configs/` directory for changes:
-- ✅ **Create** new `.json` file → provider appears immediately
-- ✅ **Edit** existing file → provider reloads automatically
-- ✅ **Delete** file → provider removed from registry
-- ✅ **Set `"enabled": false`** → provider removed from active list
-
-**No server restart needed!** Just save your config changes.
+**In the cluster deployment** (`deploy/k8s/overlays/okd-hermes-playground`), this directory is a PVC seeded once from the Secret. After first boot the Secret is bootstrap-only: edit files on the volume (or through the UI), not with `oc edit secret`. See [`docs/runbook-pvc-recovery.md`](../../docs/runbook-pvc-recovery.md).
 
 ## Troubleshooting
 
-### Provider doesn't appear in dashboard
-
-1. **Check server logs**:
-   ```bash
-   tail -f server.log
-   ```
-
-2. **Look for errors**:
-   - `"Failed to load configuration"` → JSON syntax error or validation failed
-   - `"Failed to create provider"` → Invalid credentials or initialization failed
-   - `"Skipping disabled provider"` → Provider has `"enabled": false`
-
-3. **Validate JSON**:
-   ```bash
-   jq . configs/your-file.json
-   ```
-
-### Provider shows "error" status
-
-This means the provider loaded but connectivity check failed:
-- **Telegram**: Invalid token, bot deleted, or API unreachable
-- **Email**: SMTP host unreachable, wrong port, or auth failed
-
-Check the `error_message` field in the API response for details.
-
-### Changes not picked up
-
-1. **Check file watcher is running**:
-   ```bash
-   # Should see: "Configuration watcher started"
-   tail server.log | grep watcher
-   ```
-
-2. **Force reload**:
-   ```bash
-   # Touch the file to trigger file watcher
-   touch configs/your-file.json
-   ```
-
-3. **Restart server** (last resort):
-   ```bash
-   pkill notimulti-server
-   ./notimulti-server > server.log 2>&1 &
-   ```
-
-## Quick Test
-
-To verify the system is working, enable the email provider with Mailtrap credentials or use a real Telegram bot. The dashboard should update within 1-2 seconds of saving the config file.
+| Symptom | Check |
+|---|---|
+| Provider missing from the dashboard | File is valid JSON, `id` matches the filename-free uniqueness rule, `type` is `telegram`/`email`, `enabled` is true |
+| Provider shows `error` | Credentials or connectivity: invalid bot token, wrong SMTP port, unreachable host |
+| Gated endpoints return `503` | No enabled key in `api-keys.json` |
+| Writes return `403` | The key is send-only; use an `admin: true` key |
+| Requests return `429` | Key quota exceeded — see `Retry-After`; adjust `rate_limits.json` |
+| Change not picked up | Validate the file: `jq . <file>`; the watcher ignores files that fail validation and logs the reason |
